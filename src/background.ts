@@ -1,10 +1,11 @@
 import { DEFAULT_SETTINGS, embeddedPlayerModeForPage, isRedirectableYouTubeUrl, localContentUrl, normalizeSettings, screenshotFilename } from "./core";
-import { EnhanceConfiguration, PLAYBACK_QUALITY_ORDER, validateEnhanceConfiguration, validateEnhanceContext, validatePlayerCommand, validatePlayerEvent, validateScreenshotRequest } from "./contract";
+import { EnhanceConfiguration, PLAYBACK_QUALITY_ORDER, qualityCandidatesAtOrBelow, validateEnhanceConfiguration, validateEnhanceContext, validatePlayerCommand, validatePlayerEvent, validateScreenshotRequest } from "./contract";
 import { defaultPairedInstance, PairedInstance, PairedInstances, pairedInstanceForPage, PAIRED_INSTANCES_KEY } from "./instances";
 import { PAIRED_INSTANCE_CONTENT_SCRIPT_ID, pairedInstanceContentScriptMatches } from "./content-registration";
 import { t } from "./i18n";
 import { callApi, ext } from "./webext";
 import { operateYouTubeCaptions } from "./youtube-captions";
+import { operateYouTubeQuality, sanitizeYouTubeQualityResult } from "./youtube-quality";
 import { frameCarriesVideo, probeYouTubeVideoId, validVideoId } from "./player-video";
 
 async function settings() {
@@ -163,8 +164,8 @@ ext.runtime.onMessage.addListener((message: any, sender: any, sendResponse: (val
     void removePlayerStyles(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (message?.type === "ytze-apply-preferred-quality") {
-    void applyPreferredQuality(sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+  if (message?.type === "ytze-youtube-quality") {
+    void operateQuality(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
   if (message?.type === "ytze-set-youtube-captions") {
@@ -321,29 +322,25 @@ async function routePlayerCommand(input: unknown, sender: any) {
   return { ...result, instanceUrl: instance.url };
 }
 
-async function applyPreferredQuality(sender: any) {
+/**
+ * Reads the embedded player's quality levels and, with `apply`, pins the best level at or
+ * below the requested one: the player's local choice, else the profile's preferred quality.
+ */
+async function operateQuality(message: any, sender: any) {
   if (sender.tab?.id == null || sender.frameId == null || !isYouTubeFrameUrl(sender.url || "")) throw new Error(t("invalidPlayerFrame"));
-  const state = await configurationState(sender);
-  const maximum = state.configuration?.player.preferredQuality;
-  if (!maximum) return { ok: false, error: t("missingQualityConfiguration") };
+  let candidates: string[] = [];
+  if (message.apply === true) {
+    const requested = PLAYBACK_QUALITY_ORDER.includes(message.quality) ? message.quality as string : (await configurationState(sender)).configuration?.player.preferredQuality;
+    if (!requested) return { ok: false, error: t("missingQualityConfiguration") };
+    candidates = qualityCandidatesAtOrBelow(requested);
+  }
   const results = await callApi<any[]>(ext.scripting, "executeScript", {
     target: { tabId: sender.tab.id, frameIds: [sender.frameId] },
     world: "MAIN",
-    args: [maximum, PLAYBACK_QUALITY_ORDER],
-    func: (maximumQuality: string, qualityOrder: string[]) => {
-      const player = document.querySelector(".html5-video-player") as any;
-      const available = player?.getAvailableQualityLevels?.();
-      if (!Array.isArray(available) || !available.length) return null;
-      const maximumIndex = maximumQuality === "auto" ? 0 : qualityOrder.indexOf(maximumQuality);
-      const threshold = maximumIndex < 0 ? 0 : maximumIndex;
-      const selected = qualityOrder.slice(threshold).find((quality) => available.includes(quality));
-      if (!selected) return null;
-      player.setPlaybackQualityRange?.(selected, selected);
-      player.setPlaybackQuality?.(selected);
-      return selected;
-    },
+    args: [candidates, PLAYBACK_QUALITY_ORDER],
+    func: operateYouTubeQuality,
   });
-  return { ok: true, quality: results?.[0]?.result ?? null };
+  return sanitizeYouTubeQualityResult(results?.[0]?.result, PLAYBACK_QUALITY_ORDER);
 }
 
 async function setYouTubeCaptions(message: any, sender: any) {

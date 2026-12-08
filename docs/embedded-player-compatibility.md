@@ -42,7 +42,7 @@ YT Zero supplies the semantic presentation through validated `context.video.cont
 
 The replacement UI has three presentations:
 
-- **standard** keeps the complete timeline, volume slider, elapsed/duration label, captions, PiP and fullscreen;
+- **standard** keeps the complete timeline, volume slider, elapsed/duration label, captions, quality, PiP and fullscreen;
 - **live** uses the current seekable DVR window instead of the non-finite media duration, clamps its end to buffered or already observed playable media so the timeline cannot seek into a manifest's unavailable future edge, shows a live-edge action with the current delay, keeps playback at 1× and disables frame stepping and hold-for-2×;
 - **shorts** uses compact circular controls and a thinner timeline for a vertical viewport, while hiding the expanded volume slider, time label and PiP button. Controls start hidden and are revealed only by pointer movement or a click/tap, never by autoplay, pause, initialization, or a context change while scrolling. Configured bindings win; an otherwise unassigned physical Up/Down chord is forwarded to YT Zero's previous/next short-form navigation.
 
@@ -110,6 +110,8 @@ Supported commands:
 
 The configured `toggleCaptions` action and the CC menu operate the embedded player directly, then publish current state. The menu's switch enables or disables captions, and the language list comes from `player.captions.availableLanguages`. At runtime, the extension waits for the player's caption module, selects an exact native track when available, or intersects the requested language with `translationLanguages` and translates a translatable base track. Known player aliases such as `he`/`iw` are normalized. Caption operations are serialized, the profile default is applied once, and later context refreshes do not overwrite a user choice in the current player.
 
+The quality button lists the levels the embedded player currently offers, using the player's own labels (for example `1080p60`) and falling back to plain resolutions. The level the profile's preferred quality from YT Zero resolves to (the best available level at or below that ceiling, where `auto` means the best available level) is marked as the default and checked until another level is picked. Picking a level pins it in the current player and keeps it as the ceiling for later videos loaded into the same iframe; the profile default and the periodic re-apply never overwrite that choice, and picking the marked level returns to the profile default. Paid variants of a level share its row, and the regular stream's label is preferred.
+
 ## Regression scenarios
 
 Test at least:
@@ -120,7 +122,7 @@ Test at least:
 4. PNG, JPEG, and WebP at DPR 1 and DPR 2;
 5. 16:9, portrait, and letterboxed videos;
 6. two embeds on one page, capturing the active or visible player;
-7. preferred quality, captions through `C`, the language menu with exact and translated tracks, caption resizing, and collapsible volume controls;
+7. preferred quality and the quality menu (profile default, a picked level surviving the periodic re-apply and the next video in the same iframe), captions through `C`, the language menu with exact and translated tracks, caption resizing, and collapsible volume controls;
 8. standard, live/DVR and shorts control modes, including live-edge seeking, disabled live frame stepping and compact vertical controls;
 9. `watch` with and without playlist context, `shorts`, `live`, `youtu.be`, `/playlist?list=…`, and legacy `/show/VL…` navigation, timestamps, and an instance installed below a path prefix;
 10. manual popup redirects for video, public-playlist, direct channel-ID, and handle-based channel pages;

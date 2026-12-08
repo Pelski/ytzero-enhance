@@ -87,6 +87,7 @@
   "live": { "message": "LIVE" },
   "goLive": { "message": "Go live" },
   "captionsUnavailable": { "message": "Captions unavailable" },
+  "qualityUnavailable": { "message": "Quality unavailable" },
   "invalidCaptionLanguage": { "message": "Invalid caption language" },
   "pipUnavailable": { "message": "Picture in picture unavailable" },
   "captureError": { "message": "Capture error" },

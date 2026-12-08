@@ -1,11 +1,12 @@
 import { suppressPlayerTooltips, toggleEmbeddedFullscreen } from "./player-surface";
 import { CONTROLS_IDLE_MS, containedMediaRect, controlsIdleDecision, DEFAULT_SETTINGS, embeddedPlayerModeForPage, EmbeddedPlayerMode, formatClock, isMatchingPlayerSurfaceDoubleTap, isPreviewEmbedUrl, normalizeSettings, PLAYER_SURFACE_DOUBLE_TAP_MS, playableLiveRange, playerSurfaceTapSide, playerTimeline, pointerMoved, resolveEmbeddedPlayerMode, type PlayerSurfaceTap, type PointerSample, youtubeVideoId } from "./core";
 import { captionSelectionForVideo, type CaptionSelection, EMBED_VIDEO_ID_ATTRIBUTE, embeddedFrameVideoId, observedVideoIdChange, PendingForVideo } from "./player-video";
-import { BRIDGE_REVISION_EMBED_FRAME_REUSE, BridgeScreenshotRequest, claimScreenshotRequest, configuredPageMatches, ContentType, embeddedPlayerParameters, EnhanceConfiguration, EnhanceContext, EnhancePlayerCommand, ENHANCE_BRIDGE_EVENTS, ENHANCE_BRIDGE_REVISION, ENHANCE_PLAYER_EVENTS, frameStepSeconds, highestQualityAtOrBelow, isContentType, MAX_COMMAND_DETAIL_LENGTH, MAX_CONTEXT_DETAIL_LENGTH, parseBridgeDetail, playerPresentationState, validateEnhanceContext, validatePlayerCommand } from "./contract";
+import { BRIDGE_REVISION_EMBED_FRAME_REUSE, BridgeScreenshotRequest, claimScreenshotRequest, configuredPageMatches, ContentType, embeddedPlayerParameters, EnhanceConfiguration, EnhanceContext, EnhancePlayerCommand, ENHANCE_BRIDGE_EVENTS, ENHANCE_BRIDGE_REVISION, ENHANCE_PLAYER_EVENTS, frameStepSeconds, highestQualityAtOrBelow, isContentType, MAX_COMMAND_DETAIL_LENGTH, MAX_CONTEXT_DETAIL_LENGTH, parseBridgeDetail, PLAYBACK_QUALITY_LABELS, playerPresentationState, validateEnhanceContext, validatePlayerCommand } from "./contract";
 import { EMBEDDED_CONFIGURATION_ID, PAIRED_INSTANCES_KEY, parseEmbeddedConfigurationText } from "./instances";
 import { t } from "./i18n";
 import { advanceOwnedPlaybackRate, chapterShortcutTarget, DEFAULT_SHORTCUT_BINDINGS, isEditableShortcutEvent, matchingShortcutAction, OwnedPlaybackRate, PARENT_OWNED_SHORTCUT_ACTIONS, shortcutAllowsRepeat, shortcutChordFromEvent, shortcutEventPayload, shortcutOperationBlocked, TemporaryBoostController, type ShortcutAction, type ShortcutBindings } from "./shortcuts";
 import { addApiListener, callApi, ext, extensionContextAvailable, isFirefox, onExtensionContextInvalidated } from "./webext";
+import type { YouTubeQualityLevel, YouTubeQualityResult } from "./youtube-quality";
 
 let config = normalizeSettings(DEFAULT_SETTINGS);
 let remoteConfig: EnhanceConfiguration | null = null;
@@ -32,6 +33,7 @@ const PLAYER_ICONS = {
   volume: [["path", { d: "M11 5 6 9H2v6h4l5 4z" }], ["path", { d: "M15.5 8.5a5 5 0 0 1 0 7" }], ["path", { d: "M18 6a9 9 0 0 1 0 12" }]],
   muted: [["path", { d: "M11 5 6 9H2v6h4l5 4z" }], ["path", { d: "m22 9-6 6" }], ["path", { d: "m16 9 6 6" }]],
   captions: [["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2" }], ["path", { d: "M10 10.5a2.5 2.5 0 1 0 0 3M17 10.5a2.5 2.5 0 1 0 0 3" }]],
+  quality: [["path", { d: "M20 7h-9" }], ["path", { d: "M14 17H5" }], ["path", { d: "M17 14a3 3 0 1 0 0 6a3 3 0 1 0 0-6z" }], ["path", { d: "M7 4a3 3 0 1 0 0 6a3 3 0 1 0 0-6z" }]],
   pip: [["rect", { x: "2", y: "3", width: "20", height: "14", rx: "2" }], ["rect", { x: "12", y: "10", width: "8", height: "5", rx: "1" }]],
   fullscreen: [["path", { d: "M8 3H5a2 2 0 0 0-2 2v3" }], ["path", { d: "M16 3h3a2 2 0 0 1 2 2v3" }], ["path", { d: "M8 21H5a2 2 0 0 1-2-2v-3" }], ["path", { d: "M16 21h3a2 2 0 0 0 2-2v-3" }]],
   minimize: [["path", { d: "M8 3v3a2 2 0 0 1-2 2H3" }], ["path", { d: "M16 3v3a2 2 0 0 0 2 2h3" }], ["path", { d: "M8 21v-3a2 2 0 0 0-2-2H3" }], ["path", { d: "M16 21v-3a2 2 0 0 1 2-2h3" }]],
@@ -402,9 +404,27 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   captionListElement.setAttribute("aria-label", t("captions"));
   captionMenuElement.append(captionToggleElement, captionListElement);
   captionMenuWrapElement.append(captionsElement, captionMenuElement);
+  const qualityMenuWrap = create("div", "quality-menu-wrap");
+  const qualityButton = iconButton("quality", t("quality"), PLAYER_ICONS.quality);
+  qualityButton.setAttribute("aria-haspopup", "dialog");
+  qualityButton.setAttribute("aria-expanded", "false");
+  const qualityMenu = create("div", "quality-menu");
+  qualityMenu.setAttribute("role", "dialog");
+  qualityMenu.setAttribute("aria-label", t("quality"));
+  qualityMenu.hidden = true;
+  const qualityHeader = create("div", "quality-header");
+  const qualityHeaderLabel = create("span");
+  qualityHeaderLabel.textContent = t("quality");
+  const qualityCurrent = create("span", "quality-current");
+  qualityHeader.append(qualityHeaderLabel, qualityCurrent);
+  const qualityList = create("div", "quality-list");
+  qualityList.setAttribute("role", "listbox");
+  qualityList.setAttribute("aria-label", t("quality"));
+  qualityMenu.append(qualityHeader, qualityList);
+  qualityMenuWrap.append(qualityButton, qualityMenu);
   const pipElement = iconButton("pip", t("pictureInPicture"), PLAYER_ICONS.pip);
   const fullscreenElement = iconButton("fullscreen", t("fullscreen"), PLAYER_ICONS.fullscreen);
-  buttonsElement.append(playElement, volumeWrap, timeElement, liveEdgeElement, spacerElement, captionMenuWrapElement, pipElement, fullscreenElement);
+  buttonsElement.append(playElement, volumeWrap, timeElement, liveEdgeElement, spacerElement, captionMenuWrapElement, qualityMenuWrap, pipElement, fullscreenElement);
   controlsElement.append(progressElement, buttonsElement);
   const toastElement = create("div", "toast");
   toastElement.setAttribute("aria-live", "polite");
@@ -462,6 +482,14 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   let captionDefaultAttempts = 0;
   let captionUserChoice: CaptionSelection | null = null;
   let captionOperationQueue: Promise<unknown> = Promise.resolve();
+  let qualityMenuOpen = false;
+  // A level picked in this player overrides the profile default here and for later videos
+  // loaded into the same iframe; null follows the profile's preferred quality.
+  let qualityUserChoice: string | null = null;
+  let qualityLevels: YouTubeQualityLevel[] = [];
+  let playingQuality: string | null = null;
+  let qualityMenuKey = "";
+  let qualityOperationQueue: Promise<unknown> = Promise.resolve();
   let lastStateEmit = 0;
   let requestedPlayerMode: EmbeddedPlayerMode = "standard";
   let contentTypeAuthoritative = false;
@@ -499,15 +527,28 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     lastStateEmit = now;
     emitPlayerEvent("state", { reason, state: playerState() });
   };
-  const applyPreferredQuality = () => {
-    const player = document.querySelector(".html5-video-player") as any;
-    const selected = highestQualityAtOrBelow(player?.getAvailableQualityLevels?.(), remoteConfig?.player.preferredQuality ?? "auto");
-    if (selected) {
-      player.setPlaybackQualityRange?.(selected, selected);
-      player.setPlaybackQuality?.(selected);
-    }
-    void callApi(ext.runtime, "sendMessage", { type: "ytze-apply-preferred-quality" }).catch(() => {});
+  const qualityLabel = (quality: string) => qualityLevels.find((level) => level.quality === quality)?.label || PLAYBACK_QUALITY_LABELS[quality] || quality;
+  /**
+   * Reads the player's levels and, with `apply`, pins the local choice or the profile default.
+   * Operations are serialized and read the choice when they run, so a periodic re-apply
+   * queued before a selection can never restore the previous level after it.
+   */
+  const operateQuality = (apply: boolean) => {
+    const operation = async (): Promise<YouTubeQualityResult> => {
+      const response = await callApi<YouTubeQualityResult>(ext.runtime, "sendMessage", { type: "ytze-youtube-quality", apply, quality: qualityUserChoice })
+        .catch((error): YouTubeQualityResult => ({ ok: false, error: error.message }));
+      if (response?.ok && !signal.aborted) {
+        qualityLevels = response.levels ?? [];
+        playingQuality = response.applied ?? response.current ?? null;
+        renderQualityMenu();
+      }
+      return response;
+    };
+    const pending = qualityOperationQueue.then(operation, operation);
+    qualityOperationQueue = pending.then(() => undefined, () => undefined);
+    return pending;
   };
+  const applyQuality = () => void operateQuality(true);
 
   const playbackSettings = () => bridgeContext?.video.id === currentVideoId ? bridgeContext.playback : {
     rate: remoteConfig?.player.defaultPlaybackRate ?? 1,
@@ -632,7 +673,56 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     }
     syncCaptionControls();
   };
-  const controlsHeld = () => controlsHovered || scrubbing || volumeDragging || captionMenuOpen;
+  const setQualityMenuOpen = (open: boolean) => {
+    qualityMenuOpen = open;
+    qualityMenu.hidden = !open;
+    qualityButton.setAttribute("aria-expanded", String(open));
+    if (open) {
+      renderQualityMenu();
+      void operateQuality(false);
+      showControls();
+    } else restartIdleTimer();
+  };
+  /** The level the profile's preferred quality resolves to for the current video. */
+  const defaultQualityLevel = () => highestQualityAtOrBelow(qualityLevels.map((level) => level.quality), remoteConfig?.player.preferredQuality ?? "auto");
+  const renderQualityMenu = () => {
+    const defaultLevel = defaultQualityLevel();
+    const selectedLevel = qualityUserChoice ?? defaultLevel;
+    const key = JSON.stringify([qualityLevels, defaultLevel, selectedLevel, playingQuality]);
+    if (key === qualityMenuKey) return;
+    qualityMenuKey = key;
+    qualityCurrent.textContent = playingQuality ? qualityLabel(playingQuality) : "";
+    qualityList.replaceChildren(...qualityLevels.map((level) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.setAttribute("role", "option");
+      const selected = level.quality === selectedLevel;
+      option.classList.toggle("is-selected", selected);
+      option.setAttribute("aria-selected", String(selected));
+      const label = document.createElement("span");
+      label.className = "quality-option-label";
+      label.textContent = qualityLabel(level.quality);
+      const detail = document.createElement("span");
+      detail.className = "quality-option-detail";
+      detail.textContent = level.quality === defaultLevel ? t("defaultBadge") : "";
+      const status = document.createElement("span");
+      status.className = "caption-option-status";
+      status.textContent = selected ? "✓" : "";
+      option.append(label, detail, status);
+      option.addEventListener("click", () => selectQuality(level.quality), { signal });
+      return option;
+    }));
+  };
+  const selectQuality = (quality: string) => {
+    // Picking the profile's own level returns to following the profile default.
+    qualityUserChoice = quality === defaultQualityLevel() ? null : quality;
+    setQualityMenuOpen(false);
+    void operateQuality(true).then((response) => {
+      if (!response.ok) say(`${t("qualityUnavailable")}: ${response.error || t("unknown")}`);
+      else say(`${t("quality")}: ${qualityLabel(response.applied ?? quality)}`);
+    });
+  };
+  const controlsHeld = () => controlsHovered || scrubbing || volumeDragging || captionMenuOpen || qualityMenuOpen;
   const setControlsVisible = (visible: boolean) => {
     host.classList.toggle("visible", visible);
     document.documentElement.classList.toggle("ytze-idle", !visible);
@@ -692,6 +782,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
       video.muted = true;
       video.defaultMuted = true;
       setCaptionMenuOpen(false);
+      setQualityMenuOpen(false);
       void video.play().catch(() => {});
     } else if (mode === "live") {
       ownedRate.reset(1, true);
@@ -709,6 +800,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     refreshPlayerMode();
     if (requestedPlayerMode === "shorts") {
       setCaptionMenuOpen(false);
+      setQualityMenuOpen(false);
       (shadow.activeElement as HTMLElement | null)?.blur?.();
       hideControls();
     }
@@ -1113,6 +1205,9 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     clearTimeout(toastTimer);
     toast.classList.remove("show");
     setCaptionMenuOpen(false);
+    setQualityMenuOpen(false);
+    qualityLevels = [];
+    playingQuality = null;
     if (!captionLanguageUserSelected) selectedCaptionLanguage = remoteConfig?.player.captions.language || selectedCaptionLanguage;
     requestedPlayerMode = mode === "live" || mode === "shorts" ? mode : "standard";
     contentTypeAuthoritative = false;
@@ -1196,7 +1291,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   controlsElement.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") { controlsHovered = true; showControls(); } }, { signal });
   controlsElement.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") { controlsHovered = false; restartIdleTimer(); } }, { signal });
   controlsElement.addEventListener("pointerdown", showControls, { signal });
-  captions.addEventListener("click", () => setCaptionMenuOpen(!captionMenuOpen), { signal });
+  captions.addEventListener("click", () => { setQualityMenuOpen(false); setCaptionMenuOpen(!captionMenuOpen); }, { signal });
+  qualityButton.addEventListener("click", () => { setCaptionMenuOpen(false); setQualityMenuOpen(!qualityMenuOpen); }, { signal });
   captionSwitch.addEventListener("click", () => void setYouTubeCaptions(!captionsAreEnabled()), { signal });
   q(".pip").addEventListener("click", () => void togglePictureInPicture().then((applied) => {
     if (!applied) say(t("pipUnavailable"));
@@ -1211,6 +1307,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   document.addEventListener("pointercancel", onSurfacePointerCancel, { capture: true, signal });
   document.addEventListener("pointerdown", (event) => {
     if (captionMenuOpen && !event.composedPath().includes(captionMenuWrap)) setCaptionMenuOpen(false);
+    if (qualityMenuOpen && !event.composedPath().includes(qualityMenuWrap)) setQualityMenuOpen(false);
   }, { capture: true, signal });
   const onPointerMove = (event: PointerEvent) => {
     if (event.pointerType === "touch") return;
@@ -1232,7 +1329,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   video.addEventListener("durationchange", () => { if (playerMode !== "live") scheduleIdentitySync(); }, { signal });
   const titleObserver = new MutationObserver(scheduleIdentitySync);
   if (!previewEmbed) titleObserver.observe(document.head ?? document.documentElement, { childList: true, subtree: true, characterData: true });
-  video.addEventListener("play", () => { if (playerMode !== "shorts" && playerMode !== "preview") showControls(); applyPreferredQuality(); emitState("play", true); }, { signal });
+  video.addEventListener("play", () => { if (playerMode !== "shorts" && playerMode !== "preview") showControls(); applyQuality(); emitState("play", true); }, { signal });
   video.addEventListener("pause", () => {
     if (playerMode === "preview") void video.play().catch(() => {});
     else if (playerMode !== "shorts") showControls();
@@ -1257,7 +1354,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   video.addEventListener("leavepictureinpicture", () => emitState("leavepictureinpicture", true), { signal });
   document.addEventListener("fullscreenchange", () => { update(); emitState("fullscreenchange", true); }, { signal });
   const interval = window.setInterval(update, 250);
-  qualityInterval = window.setInterval(applyPreferredQuality, 5_000);
+  qualityInterval = window.setInterval(applyQuality, 5_000);
   const identityInterval = window.setInterval(() => { if (!previewEmbed) void syncVideoIdentity(); }, 5_000);
   scheduleIdentitySync();
   refreshPlayerMode();
@@ -1269,7 +1366,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     scheduleCaptionDefaults(800);
   }
   const removeLandscapeFullscreen = previewEmbed ? () => {} : installLandscapeFullscreen(video);
-  applyPreferredQuality();
+  applyQuality();
   update();
   emitPlayerEvent("ready", { state: playerState() });
   return {
@@ -1283,6 +1380,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
       refreshPlayerMode();
       if (requestedPlayerMode === "shorts") {
         setCaptionMenuOpen(false);
+        setQualityMenuOpen(false);
         (shadow.activeElement as HTMLElement | null)?.blur?.();
         hideControls();
       } else showControls();
@@ -1519,20 +1617,24 @@ const CONTROL_STYLES = `
   .volume-wrap { display: flex; align-items: center; }
   .volume { width: 0; opacity: 0; transition: width .18s ease, opacity .18s ease; }
   .volume-wrap:hover .volume, .volume:focus-visible { width: 64px; opacity: 1; }
-  .caption-menu-wrap { position: relative; display: flex; }
-  .caption-menu { position: absolute; right: 0; bottom: 42px; width: 230px; max-height: min(300px, 70vh); padding: 7px; display: flex; flex-direction: column; gap: 8px; color: #fff; background: rgba(22,22,27,.98); border-radius: 14px; box-shadow: 0 18px 42px rgba(0,0,0,.58); pointer-events: auto; overflow: hidden; }
-  .caption-menu[hidden] { display: none; }
-  .caption-toggle { display: flex; align-items: center; justify-content: space-between; padding: 5px 5px 9px; border-bottom: 1px solid rgba(255,255,255,.09); color: rgba(255,255,255,.72); font-size: 12px; }
+  .caption-menu-wrap, .quality-menu-wrap { position: relative; display: flex; }
+  .caption-menu, .quality-menu { position: absolute; right: 0; bottom: 42px; width: 230px; max-height: min(300px, 70vh); padding: 7px; display: flex; flex-direction: column; gap: 8px; color: #fff; background: rgba(22,22,27,.98); border-radius: 14px; box-shadow: 0 18px 42px rgba(0,0,0,.58); pointer-events: auto; overflow: hidden; }
+  .caption-menu[hidden], .quality-menu[hidden] { display: none; }
+  .caption-toggle, .quality-header { display: flex; align-items: center; justify-content: space-between; padding: 5px 5px 9px; border-bottom: 1px solid rgba(255,255,255,.09); color: rgba(255,255,255,.72); font-size: 12px; }
+  .quality-header { min-height: 18px; }
+  .quality-current { color: #fff; font-variant-numeric: tabular-nums; }
   button.caption-switch { position: relative; width: 32px; height: 18px; padding: 0; border-radius: 999px; background: rgba(255,255,255,.22); opacity: 1; }
   button.caption-switch:hover { background: rgba(255,255,255,.3); }
   button.caption-switch.active { background: #3ea6ff; }
   .caption-switch span { position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .16s ease; }
   .caption-switch.active span { transform: translateX(14px); }
-  .caption-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: rgba(255,255,255,.28) transparent; padding-top: 4px; }
-  .caption-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: auto; min-height: 32px; padding: 7px 8px; border-radius: 8px; color: #fff; font-size: 13px; text-align: left; opacity: 1; }
-  .caption-list button:hover { background: rgba(255,255,255,.09); }
-  .caption-list button.is-selected { color: #3ea6ff; font-weight: 500; background: color-mix(in srgb, #3ea6ff 14%, transparent); }
+  .caption-list, .quality-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: rgba(255,255,255,.28) transparent; padding-top: 4px; }
+  .caption-list button, .quality-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: auto; min-height: 32px; padding: 7px 8px; border-radius: 8px; color: #fff; font-size: 13px; text-align: left; opacity: 1; }
+  .caption-list button:hover, .quality-list button:hover { background: rgba(255,255,255,.09); }
+  .caption-list button.is-selected, .quality-list button.is-selected { color: #3ea6ff; font-weight: 500; background: color-mix(in srgb, #3ea6ff 14%, transparent); }
   .caption-option-status { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 14px; font-size: 14px; }
+  .quality-option-label { margin-right: auto; }
+  .quality-option-detail { color: rgba(255,255,255,.6); font-size: 12px; font-variant-numeric: tabular-nums; }
   .toast { position: absolute; left: 50%; bottom: 74px; transform: translate(-50%, 5px) scale(.94); padding: 7px 10px; border-radius: 999px; background: rgba(10,10,10,.62); color: #fff; backdrop-filter: blur(7px); opacity: 0; transition: .18s ease; max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 650; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   :host(.mode-live) .controls { background: linear-gradient(to top, rgba(8,8,10,.94), rgba(8,8,10,.48) 62%, transparent); }
@@ -1540,13 +1642,13 @@ const CONTROL_STYLES = `
   :host(.mode-live) .played, :host(.mode-live) .knob { background: #f2293a; }
   :host(.mode-shorts) .controls { left: calc(var(--ytze-short-left, 0px) + 7px); right: calc(var(--ytze-short-right, 0px) + 7px); bottom: calc(7px + env(safe-area-inset-bottom, 0px)); padding: 38px max(9px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(9px, env(safe-area-inset-left, 0px)); border-radius: 18px; background: linear-gradient(to top, rgba(8,8,10,.92), rgba(8,8,10,.46) 64%, transparent); }
   :host(.mode-shorts) .buttons { gap: 7px; }
-  :host(.mode-shorts) .buttons > button, :host(.mode-shorts) .volume-wrap > button, :host(.mode-shorts) .caption-menu-wrap > button { width: 40px; height: 40px; border-radius: 50%; background: rgba(20,20,24,.58); backdrop-filter: blur(8px); }
-  :host(.mode-shorts) .buttons > button:hover, :host(.mode-shorts) .volume-wrap > button:hover, :host(.mode-shorts) .caption-menu-wrap > button:hover { background: rgba(255,255,255,.2); }
+  :host(.mode-shorts) .buttons > button, :host(.mode-shorts) .volume-wrap > button, :host(.mode-shorts) .caption-menu-wrap > button, :host(.mode-shorts) .quality-menu-wrap > button { width: 40px; height: 40px; border-radius: 50%; background: rgba(20,20,24,.58); backdrop-filter: blur(8px); }
+  :host(.mode-shorts) .buttons > button:hover, :host(.mode-shorts) .volume-wrap > button:hover, :host(.mode-shorts) .caption-menu-wrap > button:hover, :host(.mode-shorts) .quality-menu-wrap > button:hover { background: rgba(255,255,255,.2); }
   :host(.mode-shorts) .volume, :host(.mode-shorts) .time, :host(.mode-shorts) .pip { display: none; }
   :host(.mode-shorts) .progress { height: 12px; }
   :host(.mode-shorts) .progress-track { height: 2px; }
   :host(.mode-shorts) .progress:hover .progress-track, :host(.mode-shorts) .progress:focus-visible .progress-track { height: 4px; }
-  :host(.mode-shorts) .caption-menu { bottom: 48px; max-height: min(260px, 58vh); }
+  :host(.mode-shorts) .caption-menu, :host(.mode-shorts) .quality-menu { bottom: 48px; max-height: min(260px, 58vh); }
   :host(.mode-shorts) .toast { bottom: 78px; }
   :host(.mode-shorts) .big-play { width: 58px; height: 58px; background: rgba(12,12,15,.58); backdrop-filter: blur(8px); }
   :host(.mode-shorts):not(.visible) .big-play { display: none; }
@@ -1659,6 +1761,7 @@ const CONTROL_STYLES = `
   :host(.mode-preview) .live-edge,
   :host(.mode-preview) .spacer,
   :host(.mode-preview) .caption-menu-wrap,
+  :host(.mode-preview) .quality-menu-wrap,
   :host(.mode-preview) .pip,
   :host(.mode-preview) .fullscreen,
   :host(.mode-preview) .volume,

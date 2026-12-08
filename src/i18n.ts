@@ -83,6 +83,7 @@ const EN: Record<string, string> = {
   live: "LIVE",
   goLive: "Go live",
   captionsUnavailable: "Captions unavailable",
+  qualityUnavailable: "Quality unavailable",
   invalidCaptionLanguage: "Invalid caption language",
   pipUnavailable: "Picture in picture unavailable",
   captureError: "Capture error",

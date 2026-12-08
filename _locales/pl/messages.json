@@ -87,6 +87,7 @@
   "live": { "message": "NA ŻYWO" },
   "goLive": { "message": "Przejdź na żywo" },
   "captionsUnavailable": { "message": "Napisy niedostępne" },
+  "qualityUnavailable": { "message": "Jakość niedostępna" },
   "invalidCaptionLanguage": { "message": "Nieprawidłowy język napisów" },
   "pipUnavailable": { "message": "Obraz w obrazie niedostępny" },
   "captureError": { "message": "Błąd zrzutu" },

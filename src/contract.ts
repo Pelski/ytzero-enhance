@@ -162,13 +162,20 @@ export function embeddedPlayerParameters(configuration: EnhanceConfiguration): R
 
 export const PLAYBACK_QUALITY_ORDER = ["highres", "hd4320", "hd2880", "hd2160", "hd1440", "hd1080", "hd720", "large", "medium", "small", "tiny"];
 
+/** Labels for player quality levels whose player-reported label is unavailable. */
+export const PLAYBACK_QUALITY_LABELS: Record<string, string> = {
+  highres: "4320p+", hd4320: "4320p", hd2880: "2880p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p",
+  hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p",
+};
+
+/** Known levels at or below `maximum`, best first; `auto` and unknown values allow every level. */
+export function qualityCandidatesAtOrBelow(maximum: string): string[] {
+  return PLAYBACK_QUALITY_ORDER.slice(Math.max(0, PLAYBACK_QUALITY_ORDER.indexOf(maximum)));
+}
+
 export function highestQualityAtOrBelow(available: unknown, maximum: string): string | null {
   if (!Array.isArray(available)) return null;
-  const levels = available.filter((value): value is string => typeof value === "string" && PLAYBACK_QUALITY_ORDER.includes(value));
-  if (!levels.length) return null;
-  const maximumIndex = maximum === "auto" ? 0 : PLAYBACK_QUALITY_ORDER.indexOf(maximum);
-  const threshold = maximumIndex < 0 ? 0 : maximumIndex;
-  return PLAYBACK_QUALITY_ORDER.slice(threshold).find((quality) => levels.includes(quality)) ?? null;
+  return qualityCandidatesAtOrBelow(maximum).find((quality) => available.includes(quality)) ?? null;
 }
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;

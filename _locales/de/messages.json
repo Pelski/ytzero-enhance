@@ -87,6 +87,7 @@
   "live": { "message": "LIVE" },
   "goLive": { "message": "Zum Livepunkt" },
   "captionsUnavailable": { "message": "Untertitel nicht verfügbar" },
+  "qualityUnavailable": { "message": "Qualität nicht verfügbar" },
   "invalidCaptionLanguage": { "message": "Ungültige Untertitelsprache" },
   "pipUnavailable": { "message": "Bild-in-Bild nicht verfügbar" },
   "captureError": { "message": "Screenshot-Fehler" },

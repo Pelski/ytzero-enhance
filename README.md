@@ -44,7 +44,7 @@ https://tools.applemediaservices.com/app-store/
 - Redirects supported watch, Shorts, live, short-link, and public-playlist URLs to your default YT Zero instance, preserving video timestamps and playlist context. Both `/playlist?list=…` and legacy `/show/VL…` playlist addresses are supported. The popup also offers an explicit redirect for supported video, public-playlist, and channel pages.
 - Pairs securely from any signed-in YT Zero page; supports multiple local, LAN, HTTPS and reverse-proxy-path instances.
 - Reads the active YT Zero profile's playback speed, seek interval, FPS, keyboard shortcuts, quality ceiling, captions, chapters, SponsorBlock and screenshot naming settings.
-- Replaces the embedded player's native controls with a YT Zero-style control bar, buffering/progress display, chapters, SponsorBlock segments, volume, captions, PiP, fullscreen and theatre mode.
+- Replaces the embedded player's native controls with a YT Zero-style control bar, buffering/progress display, chapters, SponsorBlock segments, volume, captions, a quality menu that starts from the profile's preferred quality, PiP, fullscreen and theatre mode.
 - Adapts that control bar to the content: live broadcasts get DVR-aware progress and a live-edge action, while short-form playback gets compact controls designed for a vertical viewport.
 - Makes shortcuts work without first focusing the iframe, including approximate frame stepping with `,` / `.`.
 - Captures the visible embedded video frame to PNG, JPEG or WebP.
