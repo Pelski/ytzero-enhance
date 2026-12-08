@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { containedMediaRect, embeddedPlayerModeForPage, hasNoRedirectMarker, isPreviewEmbedUrl, isRedirectableYouTubeUrl, localContentUrl, localWatchUrl, parseTimestamp, playableLiveRange, playerTimeline, resolveEmbeddedPlayerMode, safeFilename, screenshotFilename, youtubePlaylistId, youtubeVideoId } from "../src/core";
+import { CONTROLS_IDLE_MS, containedMediaRect, controlsIdleDecision, embeddedPlayerModeForPage, hasNoRedirectMarker, isMatchingPlayerSurfaceDoubleTap, isPreviewEmbedUrl, isRedirectableYouTubeUrl, localContentUrl, localWatchUrl, parseTimestamp, playableLiveRange, playerSurfaceTapSide, playerTimeline, pointerMoved, resolveEmbeddedPlayerMode, safeFilename, screenshotFilename, youtubePlaylistId, youtubeVideoId } from "../src/core";
 
 describe("YouTube URL mapping", () => {
   test.each([
@@ -60,6 +60,46 @@ test("embedded player modes and live timeline", () => {
   expect(playableLiveRange(100, 140, 125, 132, 128)).toEqual({ start: 100, end: 131.5 });
   expect(playableLiveRange(100, 140, 125, null, 128)).toEqual({ start: 100, end: 128 });
   expect(playableLiveRange(100, 140, 135, 132, 128)).toEqual({ start: 100, end: 135 });
+});
+
+test("touch double taps seek on the matching half of the player", () => {
+  expect(playerSurfaceTapSide(199, 100, 200)).toBe("back");
+  expect(playerSurfaceTapSide(200, 100, 200)).toBe("forward");
+  expect(isMatchingPlayerSurfaceDoubleTap(
+    { side: "back", timestamp: 1_000 },
+    { side: "back", timestamp: 1_300 },
+  )).toBe(true);
+  expect(isMatchingPlayerSurfaceDoubleTap(
+    { side: "back", timestamp: 1_000 },
+    { side: "forward", timestamp: 1_300 },
+  )).toBe(false);
+  expect(isMatchingPlayerSurfaceDoubleTap(
+    { side: "back", timestamp: 1_000 },
+    { side: "back", timestamp: 1_500 },
+  )).toBe(false);
+});
+
+test("synthetic pointer events with unchanged coordinates do not count as movement", () => {
+  expect(pointerMoved({ x: 10, y: 20 }, { x: 10, y: 20 })).toBe(false);
+  expect(pointerMoved({ x: 10, y: 20 }, { x: 11, y: 20 }, { x: 0, y: 0 })).toBe(true);
+  expect(pointerMoved({ x: 10, y: 20 }, { x: 10, y: 20 }, { x: 5, y: 0 })).toBe(false);
+  // The first sample counts only when it reports real movement (or movement is unsupported).
+  expect(pointerMoved(null, { x: 10, y: 20 }, { x: 0, y: 0 })).toBe(false);
+  expect(pointerMoved(null, { x: 10, y: 20 }, { x: 0, y: -3 })).toBe(true);
+  expect(pointerMoved(null, { x: 10, y: 20 })).toBe(true);
+});
+
+test("controls idle policy keeps controls while held and hides promptly otherwise", () => {
+  const base = { playing: true, holding: false, pointerInside: true, idleMs: 0 };
+  expect(controlsIdleDecision({ ...base, playing: false, idleMs: CONTROLS_IDLE_MS * 5 })).toEqual({ action: "stay" });
+  expect(controlsIdleDecision({ ...base, idleMs: 1_000 })).toEqual({ action: "wait", delayMs: CONTROLS_IDLE_MS - 1_000 });
+  expect(controlsIdleDecision({ ...base, idleMs: CONTROLS_IDLE_MS })).toEqual({ action: "hide" });
+  // Over the bar, scrubbing, adjusting volume, or in a menu: re-check later instead of hiding or giving up.
+  expect(controlsIdleDecision({ ...base, holding: true, idleMs: CONTROLS_IDLE_MS * 3 })).toEqual({ action: "wait", delayMs: CONTROLS_IDLE_MS });
+  // Leaving the player hides at once while playing, but never while a hold is active.
+  expect(controlsIdleDecision({ ...base, pointerInside: false })).toEqual({ action: "hide" });
+  expect(controlsIdleDecision({ ...base, pointerInside: false, holding: true })).toEqual({ action: "wait", delayMs: CONTROLS_IDLE_MS });
+  expect(controlsIdleDecision({ ...base, pointerInside: false, playing: false })).toEqual({ action: "stay" });
 });
 
 test("preview mode is recognized only on marked embedded player URLs", () => {

@@ -5,6 +5,7 @@ import { PAIRED_INSTANCE_CONTENT_SCRIPT_ID, pairedInstanceContentScriptMatches }
 import { t } from "./i18n";
 import { callApi, ext } from "./webext";
 import { operateYouTubeCaptions } from "./youtube-captions";
+import { frameCarriesVideo, probeYouTubeVideoId, validVideoId } from "./player-video";
 
 async function settings() {
   const stored = await callApi<Record<string, unknown>>(ext.storage.sync, "get", DEFAULT_SETTINGS);
@@ -14,6 +15,20 @@ async function settings() {
 async function pairedInstances(): Promise<PairedInstances> {
   const stored = await callApi<any>(ext.storage.local, "get", PAIRED_INSTANCES_KEY).catch(() => ({}));
   return stored?.[PAIRED_INSTANCES_KEY] && typeof stored[PAIRED_INSTANCES_KEY] === "object" ? stored[PAIRED_INSTANCES_KEY] : {};
+}
+
+async function getSenderTopPageUrl(sender?: any): Promise<string> {
+  if (sender?.frameId === 0 && typeof sender.url === "string" && sender.url) return sender.url;
+  if (sender?.tab?.id != null && typeof ext.webNavigation?.getFrame === "function") {
+    const topFrame = await callApi<any>(ext.webNavigation, "getFrame", { tabId: sender.tab.id, frameId: 0 }).catch(() => null);
+    if (typeof topFrame?.url === "string" && topFrame.url) return topFrame.url;
+  }
+  if (typeof sender?.tab?.url === "string" && sender.tab.url) return sender.tab.url;
+  if (sender?.tab?.id != null && typeof ext.tabs?.get === "function") {
+    const tab = await callApi<any>(ext.tabs, "get", sender.tab.id).catch(() => null);
+    if (typeof tab?.url === "string" && tab.url) return tab.url;
+  }
+  return "";
 }
 
 async function savePairedInstances(instances: PairedInstances) {
@@ -52,8 +67,7 @@ function queuePairedInstanceContentScriptSync(instances: PairedInstances) {
 }
 
 async function configurationState(sender?: any) {
-  const [instances, local] = await Promise.all([pairedInstances(), settings()]);
-  const pageUrl = sender?.frameId === 0 ? sender?.url : sender?.tab?.url;
+  const [instances, local, pageUrl] = await Promise.all([pairedInstances(), settings(), getSenderTopPageUrl(sender)]);
   const matched = pageUrl ? pairedInstanceForPage(instances, pageUrl) : null;
   const instance = matched ?? (sender?.frameId === 0 && pageUrl ? null : defaultPairedInstance(instances, local.instanceUrl));
   return { configuration: instance?.blocked ? null : instance?.configuration ?? null, instance, instances: Object.values(instances), defaultUrl: local.instanceUrl };
@@ -74,6 +88,16 @@ async function redirect(details: any) {
 
 ext.webNavigation.onCommitted.addListener(redirect, {
   url: [{ hostSuffix: "youtube.com" }, { hostEquals: "youtu.be" }],
+});
+
+// The application loads later videos into an already-open embedded frame, so a frame's URL
+// only names its first video. The id the player reports is probed and cached per frame;
+// any navigation of the frame, or closing its tab, invalidates the entry.
+const frameVideoIds = new Map<string, string>();
+const frameKey = (tabId: number, frameId: number) => `${tabId}:${frameId}`;
+ext.webNavigation.onCommitted.addListener((details: any) => { frameVideoIds.delete(frameKey(details.tabId, details.frameId)); });
+ext.tabs?.onRemoved?.addListener((tabId: number) => {
+  for (const key of frameVideoIds.keys()) if (key.startsWith(`${tabId}:`)) frameVideoIds.delete(key);
 });
 
 ext.commands?.onCommand.addListener(async (command: string) => {
@@ -167,6 +191,10 @@ ext.runtime.onMessage.addListener((message: any, sender: any, sendResponse: (val
     void routePlayerEvent(message.event, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
+  if (message?.type === "ytze-probe-video-id") {
+    void probeVideoId(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
   if (message?.type === "ytze-player-command") {
     void routePlayerCommand(message.command, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: error.message }));
     return true;
@@ -181,10 +209,10 @@ async function pairedPlayerFrame(message: any, sender: any) {
   if (sender.tab?.id == null || sender.frameId == null || !youtubeFrameMatches(sender.url, message.videoId)) {
     throw new Error(t("invalidPlayerFrame"));
   }
-  const [instances, local] = await Promise.all([pairedInstances(), settings()]);
-  const paired = pairedInstanceForPage(instances, sender.tab.url || "");
+  const [instances, local, topUrl] = await Promise.all([pairedInstances(), settings(), getSenderTopPageUrl(sender)]);
+  const paired = pairedInstanceForPage(instances, topUrl);
   if (!paired || paired.blocked || paired.configuration.enabled !== true || !local.enhancePlayer) throw new Error(t("unpairedPage"));
-  return { paired, tabId: sender.tab.id, frameId: sender.frameId };
+  return { paired, tabId: sender.tab.id, frameId: sender.frameId, topUrl };
 }
 
 async function authorizePlayerFrame(message: any, sender: any) {
@@ -194,7 +222,7 @@ async function authorizePlayerFrame(message: any, sender: any) {
     files: ["player.css"],
   });
   const live = await detectLivePlayerFrame(sender);
-  const mode = live ? "live" : embeddedPlayerModeForPage(sender.tab.url || "");
+  const mode = live ? "live" : embeddedPlayerModeForPage(frame.topUrl);
   return { ok: true, authorized: true, mode };
 }
 
@@ -238,12 +266,47 @@ function youtubeVideoIdFromFrame(url: string | undefined) {
   catch { return null; }
 }
 
+async function probeFrameVideoId(tabId: number, frameId: number): Promise<string | null> {
+  const results = await callApi<any[]>(ext.scripting, "executeScript", {
+    target: { tabId, frameIds: [frameId] },
+    world: "MAIN",
+    func: probeYouTubeVideoId,
+  }).catch(() => []);
+  const videoId = validVideoId(results?.[0]?.result);
+  if (videoId) frameVideoIds.set(frameKey(tabId, frameId), videoId);
+  else frameVideoIds.delete(frameKey(tabId, frameId));
+  return videoId;
+}
+
+/** Whether the embedded frame currently plays `videoId`; a cached match is trusted, anything else is re-probed. */
+async function frameIsPlaying(tabId: number, frameId: number, url: string | undefined, videoId: string): Promise<boolean> {
+  if (typeof url !== "string" || !isYouTubeFrameUrl(url)) return false;
+  if (frameVideoIds.get(frameKey(tabId, frameId)) === videoId) return true;
+  return frameCarriesVideo(youtubeVideoIdFromFrame(url), await probeFrameVideoId(tabId, frameId), videoId);
+}
+
+async function playerFramesForVideo(tabId: number, videoId: string) {
+  const frames = await callApi<any[]>(ext.webNavigation, "getAllFrames", { tabId }).catch(() => []);
+  const candidates = frames.filter((frame) => frame.frameId !== 0 && typeof frame.url === "string" && isYouTubeFrameUrl(frame.url));
+  const playing = await Promise.all(candidates.map((frame) => frameIsPlaying(tabId, frame.frameId, frame.url, videoId)));
+  return candidates.filter((_, index) => playing[index]);
+}
+
+/** The player's current video for a frame whose content script tracks `message.videoId`; reports the new mode and re-requests context when it changed. */
+async function probeVideoId(message: any, sender: any) {
+  const frame = await pairedPlayerFrame({ videoId: youtubeVideoIdFromFrame(sender.url) }, sender);
+  const videoId = await probeFrameVideoId(frame.tabId, frame.frameId);
+  if (!videoId || videoId === message.videoId) return { ok: true, videoId };
+  const live = await detectLivePlayerFrame(sender);
+  await callApi(ext.tabs, "sendMessage", frame.tabId, { type: "ytze-request-context" }, { frameId: 0 }).catch(() => {});
+  return { ok: true, videoId, mode: live ? "live" : embeddedPlayerModeForPage(frame.topUrl) };
+}
+
 async function routePlayerEvent(input: unknown, sender: any) {
   const event = validatePlayerEvent(input);
-  const frameVideoId = youtubeVideoIdFromFrame(sender.url);
-  if (sender.tab?.id == null || !event || event.videoId !== frameVideoId) throw new Error(t("invalidPlayerFrame"));
-  const instances = await pairedInstances();
-  if (!pairedInstanceForPage(instances, sender.tab.url || "")) throw new Error(t("unpairedPage"));
+  if (sender.tab?.id == null || sender.frameId == null || !event || !(await frameIsPlaying(sender.tab.id, sender.frameId, sender.url, event.videoId))) throw new Error(t("invalidPlayerFrame"));
+  const [instances, topUrl] = await Promise.all([pairedInstances(), getSenderTopPageUrl(sender)]);
+  if (!pairedInstanceForPage(instances, topUrl)) throw new Error(t("unpairedPage"));
   await callApi(ext.tabs, "sendMessage", sender.tab.id, { type: "ytze-dispatch-player-event", event }, { frameId: 0 });
   return { ok: true };
 }
@@ -252,8 +315,7 @@ async function routePlayerCommand(input: unknown, sender: any) {
   const { instance } = await assertPairedTopPage(sender);
   const command = validatePlayerCommand(input);
   if (!command) throw new Error("Invalid player command");
-  const frames = await callApi<any[]>(ext.webNavigation, "getAllFrames", { tabId: sender.tab.id }).catch(() => []);
-  const target = frames.find((frame) => frame.frameId !== 0 && youtubeFrameMatches(frame.url, command.videoId));
+  const [target] = await playerFramesForVideo(sender.tab.id, command.videoId);
   if (!target) throw new Error(t("activeEmbeddedPlayerNotFound"));
   const result = await callApi<any>(ext.tabs, "sendMessage", sender.tab.id, { type: "ytze-execute-player-command", command }, { frameId: target.frameId });
   return { ...result, instanceUrl: instance.url };
@@ -392,8 +454,7 @@ async function routeBridgeContext(message: any, sender: any) {
   await assertPairedTopPage(sender);
   const context = validateEnhanceContext(message?.context);
   if (!context) throw new Error(t("invalidBridgeContext"));
-  const frames = await callApi<any[]>(ext.webNavigation, "getAllFrames", { tabId: sender.tab.id }).catch(() => []);
-  const targets = frames.filter((frame) => frame.frameId !== 0 && youtubeFrameMatches(frame.url, context.video.id));
+  const targets = await playerFramesForVideo(sender.tab.id, context.video.id);
   const contentTypeAuthoritative = message?.contentTypeAuthoritative === true;
   await Promise.all(targets.map((frame) => callApi(ext.tabs, "sendMessage", sender.tab.id, { type: "ytze-apply-context", context, contentTypeAuthoritative }, { frameId: frame.frameId }).catch(() => null)));
   return { ok: true, frames: targets.length };
@@ -403,8 +464,7 @@ async function captureBridgeScreenshot(input: unknown, sender: any) {
   await assertPairedTopPage(sender);
   const request = validateScreenshotRequest(input);
   if (!request) throw new Error(t("invalidScreenshotRequest"));
-  const frames = await callApi<any[]>(ext.webNavigation, "getAllFrames", { tabId: sender.tab.id }).catch(() => []);
-  const target = frames.find((frame) => frame.frameId !== 0 && youtubeFrameMatches(frame.url, request.video.id));
+  const [target] = await playerFramesForVideo(sender.tab.id, request.video.id);
   if (!target) throw new Error(t("activeEmbeddedPlayerNotFound"));
   return callApi<any>(ext.tabs, "sendMessage", sender.tab.id, { type: "ytze-capture-with-settings", request }, { frameId: target.frameId });
 }
@@ -422,7 +482,7 @@ async function triggerActiveCapture() {
 
 async function captureFrame(message: any, sender: any) {
   if (sender.tab?.id == null) throw new Error(t("activeTabNotFound"));
-  if (!youtubeFrameMatches(sender.url, message.videoId)) throw new Error(t("captureOutsideYouTubeRejected"));
+  if (sender.frameId == null || !(await frameIsPlaying(sender.tab.id, sender.frameId, sender.url, message.videoId))) throw new Error(t("captureOutsideYouTubeRejected"));
   const tabId = sender.tab.id;
   const config = await settings();
   const resolved = await callApi<any>(ext.tabs, "sendMessage", tabId, {

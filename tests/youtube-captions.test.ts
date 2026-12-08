@@ -8,7 +8,7 @@ test("caption operations use current tracks, translations and verified state", a
   (globalThis as any).document = {
     querySelector(selector: string) {
       if (selector === ".html5-video-player") return player;
-      if (selector === ".ytmClosedCaptioningButtonButton") return { getAttribute: () => pressed };
+      if (selector === ".ytmClosedCaptioningButtonButton, .ytp-subtitles-button") return { getAttribute: () => pressed };
       return null;
     },
   };
@@ -35,6 +35,11 @@ test("caption operations use current tracks, translations and verified state", a
 
     expect(await operateYouTubeCaptions(true, "he", "עברית")).toMatchObject({ ok: true, enabled: true, translated: true, appliedLanguage: "iw" });
     expect(applied.translationLanguage).toEqual({ languageCode: "iw", languageName: "Hebrew" });
+
+    const french = { languageCode: "fr-FR", languageName: "Français" };
+    player.getOption = (_module: string, option: string) => option === "tracklist" ? [english, french] : [];
+    expect(await operateYouTubeCaptions(true, "fr", "Français")).toMatchObject({ ok: true, enabled: true, translated: false, appliedLanguage: "fr-FR" });
+    expect(applied).toBe(french);
 
     expect(await operateYouTubeCaptions(true, "xx", "Unknown")).toEqual({ ok: false, enabled: true, error: "caption-language-unavailable" });
   } finally {

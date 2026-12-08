@@ -13,6 +13,54 @@ export const DEFAULT_SETTINGS = {
 export type Settings = typeof DEFAULT_SETTINGS;
 export type EmbeddedPlayerMode = "standard" | "shorts" | "live" | "preview";
 
+export const PLAYER_SURFACE_DOUBLE_TAP_MS = 350;
+export type PlayerSurfaceTapSide = "back" | "forward";
+export type PlayerSurfaceTap = { side: PlayerSurfaceTapSide; timestamp: number };
+
+export function playerSurfaceTapSide(clientX: number, left: number, width: number): PlayerSurfaceTapSide {
+  return clientX < left + width / 2 ? "back" : "forward";
+}
+
+export function isMatchingPlayerSurfaceDoubleTap(previous: PlayerSurfaceTap | null, current: PlayerSurfaceTap): boolean {
+  return previous !== null
+    && previous.side === current.side
+    && current.timestamp >= previous.timestamp
+    && current.timestamp - previous.timestamp <= PLAYER_SURFACE_DOUBLE_TAP_MS;
+}
+
+export const CONTROLS_IDLE_MS = 2_600;
+export type PointerSample = { x: number; y: number };
+
+/**
+ * Whether a mouse/pen move event is real pointer movement. Chrome and Safari
+ * dispatch synthetic moves with unchanged screen coordinates when the cursor is
+ * hidden or layout changes beneath a still pointer; treating those as movement
+ * makes hidden controls flicker back. Without a previous sample, only an event
+ * reporting actual movement counts (or any event when movement is unsupported).
+ */
+export function pointerMoved(previous: PointerSample | null, next: PointerSample, movement?: PointerSample): boolean {
+  if (previous) return previous.x !== next.x || previous.y !== next.y;
+  return movement ? movement.x !== 0 || movement.y !== 0 : true;
+}
+
+export type ControlsIdleDecision =
+  | { action: "stay" }
+  | { action: "hide" }
+  | { action: "wait"; delayMs: number };
+
+/**
+ * Decides what the idle timer does. Controls stay while playback is paused,
+ * are never hidden while the pointer is on them or a drag/menu is active (the
+ * timer is re-armed instead of abandoned), and hide at once once the pointer
+ * has left the player or the pointer has been still for `CONTROLS_IDLE_MS`.
+ */
+export function controlsIdleDecision(input: { playing: boolean; holding: boolean; pointerInside: boolean; idleMs: number }): ControlsIdleDecision {
+  if (!input.playing) return { action: "stay" };
+  if (input.holding) return { action: "wait", delayMs: CONTROLS_IDLE_MS };
+  if (!input.pointerInside || input.idleMs >= CONTROLS_IDLE_MS) return { action: "hide" };
+  return { action: "wait", delayMs: CONTROLS_IDLE_MS - Math.max(0, input.idleMs) };
+}
+
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/;
 const PLAYLIST_ID = /^[A-Za-z0-9_-]{10,80}$/;

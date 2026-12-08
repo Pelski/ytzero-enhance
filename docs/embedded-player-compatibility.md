@@ -6,12 +6,12 @@ Issue tracker status reviewed on July 25, 2026. All public issues in the YT Zero
 |---|---|---|
 | [#68](https://github.com/Pelski/ytzero/issues/68) | No `,` / `.` frame stepping | Added; paused stepping uses exactly `1 / playback.frameStepFps` from the active profile context. |
 | [#67](https://github.com/Pelski/ytzero/issues/67) | No raw iframe frame capture | Added rendered-frame capture using `captureVisibleTab` and cropping. Raw source resolution remains available only from the local `<video>`. |
-| [#52](https://github.com/Pelski/ytzero/issues/52) | Cursor remains visible in iframe fullscreen | The extension hides its control bar and cursor after 2.6 seconds without movement during playback. |
+| [#52](https://github.com/Pelski/ytzero/issues/52) | Cursor remains visible in iframe fullscreen | The extension hides its control bar and cursor together after 2.6 seconds without real pointer movement during playback, in fullscreen as well, and immediately when the pointer leaves the frame. See “Idle controls and cursor” below. |
 | [#51](https://github.com/Pelski/ytzero/issues/51) | Keyboard input leaves native controls visible | Custom controls use an independent timer; the native control bar can remain hidden. |
 | [#37](https://github.com/Pelski/ytzero/issues/37) | PiP is unavailable from the iframe context menu | A direct `requestPictureInPicture` button is provided when the browser and OS permit it. |
 | [#27](https://github.com/Pelski/ytzero/issues/27) | The parent application cannot style a cross-origin player | A content script runs inside the iframe and adds the YT Zero skin and control bar. |
 | [#25](https://github.com/Pelski/ytzero/issues/25) | Shortcuts do not work before the iframe receives focus | Shortcuts are registered inside the frame as soon as the `<video>` element is detected. |
-| [#61](https://github.com/Pelski/ytzero/issues/61), [#55](https://github.com/Pelski/ytzero/issues/55) | The application's up-next overlay is hidden by native player fullscreen | After `ended`, the extension asks the parent page to exit fullscreen. YT Zero still owns autoplay and feed behavior. |
+| [#61](https://github.com/Pelski/ytzero/issues/61), [#55](https://github.com/Pelski/ytzero/issues/55) | The application's up-next overlay is hidden by native player fullscreen | From bridge revision 2 (`bridge.revision` in the YT Zero configuration) YT Zero exits fullscreen itself when a video ends without advancing and keeps it when it loads the next video into the same iframe. For older YT Zero versions (revision 1 or missing) the extension still asks the parent page to exit fullscreen after `ended`. The extension publishes its revision as `data-ytzero-enhance-bridge-revision` on `<html>`; below 2, YT Zero uses a fresh iframe per video. |
 | [#38](https://github.com/Pelski/ytzero/issues/38) | LibreWolf removes the referrer and the service rejects the embed | Not fixed at the expense of global privacy. Allow the referrer in LibreWolf or use the local player. |
 | [#22](https://github.com/Pelski/ytzero/issues/22) | “Sign in to confirm you're not a bot” | Outside the extension's scope; possible workarounds include changing IP/VPN, using an authenticated source-site session, or using yt-dlp/local playback. |
 | [#64](https://github.com/Pelski/ytzero/issues/64) | Background playback on Android | Best effort through YT Zero's existing Media Session. The extension cannot bypass OS suspension of an iframe. |
@@ -30,7 +30,7 @@ Issue tracker status reviewed on July 25, 2026. All public issues in the YT Zero
 - full Media Session and background-playback control;
 - removal of advertisements, end screens, and links imposed by the platform.
 
-When control replacement is active, `controls=0` and `disablekb=1` are only additional URL hints; the extension does not depend on the player honoring them. CSS running inside the iframe hides direct `.html5-video-player` layers except the video container, captions, loading indicator, and advertisement labels and controls. Separate selectors cover both classic UI portals and newer variants (`ytwPlayer…`, `player-controls-*`, settings menus, and fullscreen recommendations), including elements mounted outside the usual player layer tree.
+When control replacement is active, `controls=0` and `disablekb=1` are only additional URL hints; the extension does not depend on the player honoring them. CSS running inside the iframe hides direct `.html5-video-player` layers except the video container, captions, loading indicator, and advertisement labels and controls. Separate, control-specific selectors cover both classic UI portals and newer variants (`ytwPlayer…Control…`, `player-controls-*`, title/share/unmute elements, settings menus, and fullscreen recommendations), including elements mounted inside a preserved media wrapper or outside the usual player layer tree. The content script continuously restores its presentation classes during player updates and validated context changes; broad partial-class rules that could also match media, captions, loading, or advertisement hosts are intentionally avoided.
 
 The player stylesheet is not a static manifest injection. Before inserting it or creating custom controls, the background validates the exact embedded frame and confirms that its parent tab matches an enabled paired instance. Ordinary embeds on unrelated sites remain untouched.
 
@@ -45,6 +45,8 @@ The replacement UI has three presentations:
 - **standard** keeps the complete timeline, volume slider, elapsed/duration label, captions, PiP and fullscreen;
 - **live** uses the current seekable DVR window instead of the non-finite media duration, clamps its end to buffered or already observed playable media so the timeline cannot seek into a manifest's unavailable future edge, shows a live-edge action with the current delay, keeps playback at 1× and disables frame stepping and hold-for-2×;
 - **shorts** uses compact circular controls and a thinner timeline for a vertical viewport, while hiding the expanded volume slider, time label and PiP button. Controls start hidden and are revealed only by pointer movement or a click/tap, never by autoplay, pause, initialization, or a context change while scrolling. Configured bindings win; an otherwise unassigned physical Up/Down chord is forwarded to YT Zero's previous/next short-form navigation.
+
+On touch input, a double tap on the left or right half seeks backward or forward by the active profile's configured interval. The synthetic click and double-click events emitted by mobile Chromium are consumed so the gesture cannot toggle playback or exit fullscreen. A mouse double-click continues to toggle fullscreen.
 
 Shorts mode is derived from the authenticated paired page's `/shorts` route. Live mode is verified inside the exact embedded frame through a narrow `MAIN`-world player-state probe, with media duration and the native live class retained as fallbacks. No additional permission is required.
 
@@ -126,3 +128,28 @@ Test at least:
 12. Chrome, Edge, Brave, and Firefox, including strict tracking protection;
 13. pairing root and reverse-proxy instances, DOM configuration, profile changes, and default-instance switching;
 14. a screenshot request from YT Zero, synchronous `preventDefault()`, and the `saved`/`error` result.
+
+
+### Surface interaction fixes (2026-10-21)
+
+- Remove native `title` attributes from media and their containing surface, including titles restored after initialization. Preserve accessible names through `aria-label`; stop the observer when the controller is destroyed.
+- Defer a surface single click while distinguishing a mouse double-click. The second click cancels the pending play/pause, so fullscreen changes without also changing transport. Custom controls and touch double taps keep their separate behavior.
+- Feature-detect both fullscreen availability and API presence. Safari may expose a disabled standard API; use native video fullscreen in that case and after rejected standard requests.
+- Caption operations recognize both classic and current native caption buttons, prefer an exact language before a regional sibling, and retry a failed initial default at most three times while the native tracks initialize. A user choice cancels these retries for the current video; it is re-applied once to the next video loaded into the same iframe.
+
+Controlled Chromium checks cover mouse double-click, single-click, restored titles, accessible names and the native-fullscreen fallback contract. Native iPhone/iPad fullscreen and real upstream caption delivery still require device/service verification.
+
+### Idle controls and cursor
+
+- Chrome and Safari dispatch a `mousemove` with unchanged screen coordinates when the cursor is hidden or when layout changes beneath a still pointer (for example when the controls fade out or fullscreen toggles). Treating these as movement made the controls and cursor flicker back. The extension listens to `pointermove`, ignores touch pointers (taps keep their own reveal behavior) and ignores events whose screen coordinates did not change; the first sample counts only when it reports real movement.
+- The controls never hide while the pointer is over the control bar or caption menu, while the progress bar or volume slider is being dragged, or while the caption menu is open. The idle timer is re-armed when that ends instead of being abandoned, so controls can no longer stay visible indefinitely after the menu closes. When the pointer leaves the frame during playback they hide immediately.
+- Controls and the `ytze-idle` cursor-hiding class change together, including in fullscreen. Keyboard focus keeps controls visible only for `:focus-visible`; a mouse click that leaves a button focused no longer pins them. Paused playback keeps the controls visible, and Shorts still reveal only after pointer movement or a click/tap.
+
+### In-place video changes (reused iframe)
+
+YT Zero loads playlist/queue successors into the existing iframe with `loadVideoById` so fullscreen survives, which leaves the frame's URL and `<iframe src>` on the first video. The extension therefore never derives the current video from `location.href`:
+
+- the background reads `getVideoData().video_id` from the frame's `MAIN` world (validated as a well-formed video id) when the content script reports `loadstart`, `emptied`, `durationchange`, a `<head>`/title change, or its 5-second safety check, and caches it per frame until the frame navigates or its tab closes;
+- context, commands, screenshot requests, events and frame captures are routed to the frame whose current video matches, and the content script validates the same id;
+- on a change the player resets per-video state (caption defaults, content type and live/shorts mode, live range tracking, playback rate and temporary boost, chapter/SponsorBlock markers, toast and caption menu), emits `ready` for the new id, and asks the page for a fresh context. A context that arrives before the change is noticed is held and applied once. A caption choice made by the user in this player carries to the next video; otherwise the profile default applies again;
+- on the top page the iframe is matched by YT Zero's optional `data-ytzero-video-id` attribute (falling back to `src`), and its `src` is never rewritten after it has played another video, neither to configure nor to restore embed parameters.

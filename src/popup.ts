@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, localContentUrl, normalizeSettings } from "./core";
-import { hostPermissionPattern } from "./contract";
+import { configuredPageMatches, hostPermissionPattern } from "./contract";
 import { friendlyInstanceName, inferInstanceUrl, PairedInstance, parseEmbeddedConfigurationText } from "./instances";
 import { localizeDocument, t } from "./i18n";
 import { addApiListener, callApi, ext } from "./webext";
@@ -169,8 +169,18 @@ void inspectActiveTabForPairing()
     for (const id of ["pair-first", "pair-another"]) document.querySelector<HTMLButtonElement>(`#${id}`)!.disabled = false;
   });
 
+async function reloadActivePairedPageIfContentScriptIsStale() {
+  if (!defaultInstance) return;
+  const tabs = await callApi<any[]>(ext.tabs, "query", { active: true, currentWindow: true }).catch(() => []);
+  const tab = tabs[0];
+  if (tab?.id == null || !tab.url || !configuredPageMatches(tab.url, defaultInstance.url)) return;
+  const ready = await callApi<any>(ext.tabs, "sendMessage", tab.id, { type: "ytze-content-ready" }, { frameId: 0 }).catch(() => null);
+  if (!ready?.ok) await callApi(ext.tabs, "reload", tab.id).catch(() => {});
+}
+
 async function saveToggle(key: string, value: boolean) {
   await callApi(ext.storage.sync, "set", { [key]: value });
+  if (key === "enhancePlayer") await reloadActivePairedPageIfContentScriptIsStale();
   message.textContent = t("saved");
   message.className = "";
   window.setTimeout(() => { message.textContent = ""; }, 1200);

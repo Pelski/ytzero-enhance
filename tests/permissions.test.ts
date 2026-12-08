@@ -42,3 +42,13 @@ test("pairing requests optional host access synchronously from the popup click",
   expect(handler).not.toContain("await ");
   expect(popup.match(/ext\.permissions, "request"/g)).toHaveLength(1);
 });
+
+test("the player toggle recovers a paired page left stale by an extension update", async () => {
+  const popup = await Bun.file(new URL("../src/popup.ts", import.meta.url)).text();
+  const content = await Bun.file(new URL("../src/content.ts", import.meta.url)).text();
+  expect(content).toContain('message?.type === "ytze-content-ready" && window.top === window');
+  expect(popup).toContain("configuredPageMatches(tab.url, defaultInstance.url)");
+  expect(popup).toContain('{ type: "ytze-content-ready" }, { frameId: 0 }');
+  expect(popup).toContain('if (!ready?.ok) await callApi(ext.tabs, "reload", tab.id)');
+  expect(popup).toContain('if (key === "enhancePlayer") await reloadActivePairedPageIfContentScriptIsStale()');
+});

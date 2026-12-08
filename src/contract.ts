@@ -3,6 +3,17 @@ import { resolveShortcutBindings, type ShortcutBindings } from "./shortcuts";
 export const ENHANCE_CONFIGURATION_FORMAT = "ytzero.enhance-configuration";
 export const ENHANCE_CONFIGURATION_VERSION = 1;
 export const ENHANCE_BRIDGE_VERSION = 1;
+/**
+ * Additive bridge revision, published by YT Zero as `bridge.revision` (absent means 1) and by
+ * this extension as `data-ytzero-enhance-bridge-revision` on the page's `<html>`. `version`
+ * changes only for breaking changes; a revision only adds behavior, so both sides keep
+ * supporting lower revisions.
+ * - 1: original bridge.
+ * - 2: YT Zero reuses one embed iframe across videos (`data-ytzero-video-id`) and owns
+ *   leaving fullscreen when a video ends.
+ */
+export const ENHANCE_BRIDGE_REVISION = 2;
+export const BRIDGE_REVISION_EMBED_FRAME_REUSE = 2;
 
 export const MAX_CONFIGURATION_DETAIL_LENGTH = 256_000;
 export const MAX_CONTEXT_DETAIL_LENGTH = 256_000;
@@ -75,6 +86,7 @@ export interface EnhanceConfiguration {
   sponsorBlock: { enabled: boolean; categories: string[] };
   bridge: {
     version: typeof ENHANCE_BRIDGE_VERSION;
+    revision: number;
     detailEncoding: "json-string";
     events: typeof ENHANCE_BRIDGE_EVENTS;
   };
@@ -283,7 +295,12 @@ export function validateEnhanceConfiguration(value: unknown): ConfigurationValid
       enabled: sponsorBlock.enabled === true,
       categories: Array.isArray(sponsorBlock.categories) ? sponsorBlock.categories.filter((item): item is string => typeof item === "string" && item.length <= 40).slice(0, 20) : [],
     },
-    bridge: { version: 1, detailEncoding: "json-string", events: ENHANCE_BRIDGE_EVENTS },
+    bridge: {
+      version: 1,
+      revision: Number.isSafeInteger(bridge.revision) && (bridge.revision as number) >= 1 ? bridge.revision as number : 1,
+      detailEncoding: "json-string",
+      events: ENHANCE_BRIDGE_EVENTS,
+    },
   }};
 }
 

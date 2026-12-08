@@ -11,6 +11,7 @@ test("replacement CSS structurally removes native player layers", () => {
     css.indexOf(") {", css.indexOf("html.ytze-replace-controls .html5-video-player > :not(")),
   );
   expect(structuralRule).toContain("video,");
+  expect(structuralRule).toContain(":has(video),");
   expect(structuralRule).toContain(".html5-video-container,");
   expect(structuralRule).toContain("#ytp-caption-window-container,");
   expect(structuralRule).toContain(".ytp-spinner,");
@@ -31,13 +32,42 @@ test("player startup retries transient frame authorization failures", () => {
   expect(content).toContain("token !== playerBootToken");
 });
 
+test("subframe authorization resolves the top page without the tabs permission", () => {
+  const resolver = background.slice(
+    background.indexOf("async function getSenderTopPageUrl"),
+    background.indexOf("async function savePairedInstances"),
+  );
+  expect(resolver).toContain('ext.webNavigation, "getFrame", { tabId: sender.tab.id, frameId: 0 }');
+  expect(resolver.indexOf('ext.webNavigation, "getFrame"')).toBeLessThan(resolver.indexOf("sender?.tab?.url"));
+  expect(background).toContain("pairedInstanceForPage(instances, topUrl)");
+  expect(background).toContain("embeddedPlayerModeForPage(frame.topUrl)");
+  expect(background).not.toContain('pairedInstanceForPage(instances, sender.tab.url || "")');
+});
+
 test("replacement CSS covers both classic and experimental embedded controls", () => {
   expect(css).toContain(".ytp-chrome-bottom");
   expect(css).toContain(".ytwPlayerMiddleControlsHost");
-  expect(css).toContain("[class*=\"ytwPlayer\"][class*=\"Controls\"]");
+  expect(css).toContain('[class*="ytwPlayer" i][class*="control" i]');
+  expect(css).toContain('[class*="player-controls" i]');
   expect(css).toContain(".player-controls-bottom");
   expect(css).toContain("player-fullscreen-action-menu");
   expect(css).toContain("yt-sheet-view-model");
+  expect(css).toContain('[class*="ytp-title-" i]');
+  expect(css).toContain(".ytp-share-button");
+  expect(css).toContain(".ytp-unmute");
+  expect(css).toContain("yt-play-button-view-model");
+  expect(css).not.toMatch(/\[class\*="ytwPlayer" i?\]\s*,/);
+  expect(css).not.toContain(".html5-video-container > :not(video)");
+  expect(css).not.toContain("#player > :not(.html5-video-player)");
+});
+
+test("replacement presentation is continuously synchronized", () => {
+  const enhancement = content.slice(content.indexOf("function enhanceYouTubePlayer"), content.indexOf("function applyCaptionPreferences"));
+  expect(enhancement).toContain("const syncPresentation = () =>");
+  expect(enhancement).toContain('classList.toggle("ytze-active", presentation.active)');
+  expect(enhancement).toContain('classList.toggle("ytze-replace-controls", presentation.replaceControls)');
+  expect(enhancement.slice(enhancement.indexOf("const applyContext"), enhancement.indexOf("const say"))).toContain("syncPresentation()");
+  expect(enhancement.slice(enhancement.indexOf("const update"), enhancement.indexOf("const seekBy"))).toContain("syncPresentation()");
 });
 
 test("custom player controls do not create native title tooltips", () => {
@@ -98,12 +128,16 @@ test("KeyI and the command toggle only native picture-in-picture", () => {
   expect(content).not.toContain("webkitSupportsPresentationMode");
 });
 
-test("double-click toggles fullscreen across the iframe surface", () => {
+test("mouse double-click toggles fullscreen while touch double-tap seeks", () => {
   const handler = content.slice(content.indexOf("const onSurfaceDoubleClick"), content.indexOf("play.addEventListener"));
   expect(handler).toContain('target.closest("#ytze-player-controls")');
   expect(handler).not.toContain('target.closest(".html5-video-player")');
+  expect(handler).toContain("lastSurfaceTouchAt");
   expect(handler).toContain("toggleFullscreen()");
-  expect(content).toContain("safariVideo.webkitExitFullscreen?.()");
+  expect(handler).toContain('event.pointerType !== "touch"');
+  expect(handler).toContain("isMatchingPlayerSurfaceDoubleTap");
+  expect(handler).toContain("seekBy(tap.side");
+  expect(css).toContain("touch-action: manipulation !important");
 });
 
 test("caption control opens a language menu and applies the selection in YouTube", () => {

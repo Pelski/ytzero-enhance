@@ -238,3 +238,22 @@ test("chooses the highest available quality without exceeding the profile thresh
   expect(highestQualityAtOrBelow(["medium"], "hd1080")).toBe("medium");
   expect(highestQualityAtOrBelow([], "hd1080")).toBeNull();
 });
+
+describe("bridge revision", () => {
+  const revisionOf = (bridge: Record<string, unknown>) => {
+    const result = validateEnhanceConfiguration(validConfiguration({ bridge: { version: 1, detailEncoding: "json-string", events: ENHANCE_BRIDGE_EVENTS, ...bridge } }));
+    return result.ok ? result.value.bridge.revision : null;
+  };
+
+  test("an older YT Zero without a revision is revision 1", () => {
+    expect(revisionOf({})).toBe(1);
+  });
+
+  test("reads the published revision and rejects malformed ones as 1", () => {
+    expect(revisionOf({ revision: 2 })).toBe(2);
+    expect(revisionOf({ revision: 7 })).toBe(7);
+    expect(revisionOf({ revision: "2" })).toBe(1);
+    expect(revisionOf({ revision: 0 })).toBe(1);
+    expect(revisionOf({ revision: 1.5 })).toBe(1);
+  });
+});

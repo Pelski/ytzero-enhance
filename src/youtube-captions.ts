@@ -14,7 +14,7 @@ export interface YouTubeCaptionOperationResult {
  */
 export async function operateYouTubeCaptions(turnOn: boolean, languageCode: string, languageLabel: string): Promise<YouTubeCaptionOperationResult> {
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-  const currentButton = () => document.querySelector<HTMLElement>(".ytmClosedCaptioningButtonButton");
+  const currentButton = () => document.querySelector<HTMLElement>(".ytmClosedCaptioningButtonButton, .ytp-subtitles-button");
   const currentButtonState = () => {
     const pressed = currentButton()?.getAttribute("aria-pressed");
     return pressed === "true" ? true : pressed === "false" ? false : null;
@@ -54,7 +54,11 @@ export async function operateYouTubeCaptions(turnOn: boolean, languageCode: stri
   if (requested.includes("-") && !requested.startsWith("zh-")) candidates.push(requested.split("-")[0]);
   const acceptedCodes = new Set(candidates.filter(Boolean));
 
-  const exact = tracks.find((track) => acceptedCodes.has(normalize(track?.languageCode ?? track?.language_code)));
+  const code = (track: any) => normalize(track?.languageCode ?? track?.language_code);
+  const base = (value: string) => value.split("-")[0];
+  const exact = tracks.find((track) => code(track) === requested)
+    ?? tracks.find((track) => acceptedCodes.has(code(track)))
+    ?? (!requested.startsWith("zh-") ? tracks.find((track) => base(code(track)) === base(requested)) : undefined);
   let selectedTrack: any;
   let appliedLanguage = languageCode;
   let translated = false;

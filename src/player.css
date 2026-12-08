@@ -8,6 +8,9 @@ html.ytze-active .ytp-swatch-background-color {
 html.ytze-active .ytp-chrome-controls {
   font-family: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif !important;
 }
+html.ytze-active .html5-video-player {
+  touch-action: manipulation !important;
+}
 html.ytze-replace-controls .ytp-chrome-bottom,
 html.ytze-replace-controls .ytp-gradient-bottom,
 html.ytze-replace-controls .ytp-gradient-top,
@@ -17,13 +20,18 @@ html.ytze-replace-controls .player-controls-top,
 html.ytze-replace-controls .ytwPlayerMiddleControlsHost,
 html.ytze-replace-controls .ytwPlayerTopControlsHost,
 html.ytze-replace-controls .ytwPlayerTopControlsPlayerControlsTopRight,
-html.ytze-replace-controls [class*="ytwPlayer"][class*="Controls"],
+html.ytze-replace-controls [class*="ytwPlayer" i][class*="control" i],
+html.ytze-replace-controls [class*="player-controls" i],
 html.ytze-replace-controls player-fullscreen-action-menu,
 html.ytze-replace-controls .fullscreen-action-menu,
 html.ytze-replace-controls .ytFullscreenVideoRecommendationsHost,
 html.ytze-replace-controls .watch-on-youtube-button-wrapper,
 html.ytze-replace-controls .ytp-chrome-top,
 html.ytze-replace-controls .ytp-title,
+html.ytze-replace-controls [class*="ytp-title-" i],
+html.ytze-replace-controls .ytp-share-button,
+html.ytze-replace-controls .ytp-unmute,
+html.ytze-replace-controls yt-play-button-view-model,
 html.ytze-replace-controls .ytp-large-play-button,
 html.ytze-replace-controls .ytp-pause-overlay,
 html.ytze-replace-controls .ytp-pause-overlay-container,
@@ -53,6 +61,7 @@ html.ytze-replace-controls .videowall-endscreen {
  */
 html.ytze-replace-controls .html5-video-player > :not(
   video,
+  :has(video),
   .html5-video-container,
   .ytp-caption-window-container,
   #ytp-caption-window-container,

@@ -1,5 +1,7 @@
-import { containedMediaRect, DEFAULT_SETTINGS, embeddedPlayerModeForPage, EmbeddedPlayerMode, formatClock, isPreviewEmbedUrl, normalizeSettings, playableLiveRange, playerTimeline, resolveEmbeddedPlayerMode, youtubeVideoId } from "./core";
-import { BridgeScreenshotRequest, claimScreenshotRequest, configuredPageMatches, ContentType, embeddedPlayerParameters, EnhanceConfiguration, EnhanceContext, EnhancePlayerCommand, ENHANCE_BRIDGE_EVENTS, ENHANCE_PLAYER_EVENTS, frameStepSeconds, highestQualityAtOrBelow, isContentType, MAX_COMMAND_DETAIL_LENGTH, MAX_CONTEXT_DETAIL_LENGTH, parseBridgeDetail, playerPresentationState, validateEnhanceContext, validatePlayerCommand } from "./contract";
+import { suppressPlayerTooltips, toggleEmbeddedFullscreen } from "./player-surface";
+import { CONTROLS_IDLE_MS, containedMediaRect, controlsIdleDecision, DEFAULT_SETTINGS, embeddedPlayerModeForPage, EmbeddedPlayerMode, formatClock, isMatchingPlayerSurfaceDoubleTap, isPreviewEmbedUrl, normalizeSettings, PLAYER_SURFACE_DOUBLE_TAP_MS, playableLiveRange, playerSurfaceTapSide, playerTimeline, pointerMoved, resolveEmbeddedPlayerMode, type PlayerSurfaceTap, type PointerSample, youtubeVideoId } from "./core";
+import { captionSelectionForVideo, type CaptionSelection, EMBED_VIDEO_ID_ATTRIBUTE, embeddedFrameVideoId, observedVideoIdChange, PendingForVideo } from "./player-video";
+import { BRIDGE_REVISION_EMBED_FRAME_REUSE, BridgeScreenshotRequest, claimScreenshotRequest, configuredPageMatches, ContentType, embeddedPlayerParameters, EnhanceConfiguration, EnhanceContext, EnhancePlayerCommand, ENHANCE_BRIDGE_EVENTS, ENHANCE_BRIDGE_REVISION, ENHANCE_PLAYER_EVENTS, frameStepSeconds, highestQualityAtOrBelow, isContentType, MAX_COMMAND_DETAIL_LENGTH, MAX_CONTEXT_DETAIL_LENGTH, parseBridgeDetail, playerPresentationState, validateEnhanceContext, validatePlayerCommand } from "./contract";
 import { EMBEDDED_CONFIGURATION_ID, PAIRED_INSTANCES_KEY, parseEmbeddedConfigurationText } from "./instances";
 import { t } from "./i18n";
 import { advanceOwnedPlaybackRate, chapterShortcutTarget, DEFAULT_SHORTCUT_BINDINGS, isEditableShortcutEvent, matchingShortcutAction, OwnedPlaybackRate, PARENT_OWNED_SHORTCUT_ACTIONS, shortcutAllowsRepeat, shortcutChordFromEvent, shortcutEventPayload, shortcutOperationBlocked, TemporaryBoostController, type ShortcutAction, type ShortcutBindings } from "./shortcuts";
@@ -18,6 +20,7 @@ let activeInstanceUrl = "";
 let lastEmbeddedConfigurationText = "";
 type OwnedIframeParameter = { original: string | null; applied: string };
 const ownedIframeParameters = new Map<HTMLIFrameElement, Map<string, OwnedIframeParameter>>();
+const reusedIframes = new WeakSet<HTMLIFrameElement>();
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 type PlayerIconShape = ["path" | "rect", Record<string, string>];
@@ -189,7 +192,13 @@ function bootPageBridge() {
     for (const iframe of ownedIframeParameters.keys()) if (!iframe.isConnected) ownedIframeParameters.delete(iframe);
     for (const iframe of document.querySelectorAll<HTMLIFrameElement>('iframe[src*="youtube.com/embed/"], iframe[src*="youtube-nocookie.com/embed/"]')) {
       try {
-        if (context && youtubeVideoId(iframe.src) !== context.video.id) continue;
+        const { source, current } = embeddedIframeVideoIds(iframe);
+        if (context && current !== context.video.id) continue;
+        iframe.removeAttribute("title");
+        // The application loads later videos into the same iframe. Its `src` keeps the first
+        // video, so rewriting it (even to restore parameters) would reload that old video.
+        if (current !== source) reusedIframes.add(iframe);
+        if (reusedIframes.has(iframe)) continue;
         const url = new URL(iframe.src);
         const desired = embeddedPlayerParameters(remoteConfig!);
         if (remoteConfig!.player.preferredQuality !== "auto") desired.vq = remoteConfig!.player.preferredQuality;
@@ -248,21 +257,34 @@ function bootPageBridge() {
   document.addEventListener(ENHANCE_PLAYER_EVENTS.command, onPlayerCommand);
   configureEmbeds();
   const observer = new MutationObserver(() => configureEmbeds());
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["title", EMBED_VIDEO_ID_ATTRIBUTE] });
   const contextInterval = window.setInterval(extensionContextAvailable, 2_000);
+  // Publishes the bridge revision this build speaks; YT Zero treats a bridge that announces
+  // itself without it as revision 1 (e.g. it then uses a fresh embed iframe per video).
+  document.documentElement.setAttribute("data-ytzero-enhance-bridge-revision", String(ENHANCE_BRIDGE_REVISION));
   document.dispatchEvent(new Event(ENHANCE_BRIDGE_EVENTS.ready));
   bridgeCleanup = () => {
     document.removeEventListener(ENHANCE_BRIDGE_EVENTS.context, onContext);
     document.removeEventListener(ENHANCE_BRIDGE_EVENTS.screenshotRequest, onScreenshot);
     document.removeEventListener(ENHANCE_PLAYER_EVENTS.command, onPlayerCommand);
+    document.documentElement.removeAttribute("data-ytzero-enhance-bridge-revision");
     observer.disconnect();
     clearInterval(contextInterval);
   };
 }
 
+/** The bridge revision of the YT Zero page itself, read live so an app update applies at once. */
+function pageBridgeRevision(): number {
+  const text = document.getElementById(EMBEDDED_CONFIGURATION_ID)?.textContent;
+  const validation = text ? parseEmbeddedConfigurationText(text) : null;
+  return validation?.ok ? validation.value.bridge.revision : remoteConfig?.bridge.revision ?? 1;
+}
+
 function restoreEmbeddedParameters() {
   for (const [iframe, owned] of ownedIframeParameters) {
     if (!iframe.isConnected) continue;
+    const ids = embeddedIframeVideoIds(iframe);
+    if (reusedIframes.has(iframe) || ids.current !== ids.source) continue;
     try {
       const url = new URL(iframe.src);
       let changed = false;
@@ -278,6 +300,11 @@ function restoreEmbeddedParameters() {
   ownedIframeParameters.clear();
 }
 
+function embeddedIframeVideoIds(iframe: HTMLIFrameElement) {
+  const source = youtubeVideoId(iframe.src);
+  return { source, current: embeddedFrameVideoId(iframe.getAttribute(EMBED_VIDEO_ID_ATTRIBUTE), source) };
+}
+
 function dispatchPlayerEvent(detail: Record<string, unknown>) {
   document.dispatchEvent(new CustomEvent(ENHANCE_PLAYER_EVENTS.event, { detail: JSON.stringify(detail) }));
 }
@@ -289,9 +316,14 @@ function dispatchScreenshotResult(status: "saved" | "error", error?: string) {
 }
 
 function enhanceYouTubePlayer(video: HTMLVideoElement) {
-  const presentation = playerPresentationState(config.enhancePlayer, true, remoteConfig, false);
-  if (presentation.active) document.documentElement.classList.add("ytze-active");
-  if (presentation.replaceControls) document.documentElement.classList.add("ytze-replace-controls");
+  const syncPresentation = () => {
+    const presentation = playerPresentationState(config.enhancePlayer, true, remoteConfig, false);
+    document.documentElement.classList.toggle("ytze-active", presentation.active);
+    document.documentElement.classList.toggle("ytze-replace-controls", presentation.replaceControls);
+  };
+  syncPresentation();
+  const stopTooltips = suppressPlayerTooltips(document.documentElement);
+  let surfaceClickTimer = 0;
   const host = document.createElement("div");
   host.id = "ytze-player-controls";
   const shadow = host.attachShadow({ mode: "open" });
@@ -400,7 +432,17 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   const toast = q<HTMLElement>(".toast");
   let toastTimer = 0;
   let idleTimer = 0;
+  let lastActivityAt = 0;
+  let lastPointer: PointerSample | null = null;
+  let pointerInside = true;
+  let controlsHovered = false;
+  let volumeDragging = false;
+  let identityTimers: number[] = [];
   let qualityInterval = 0;
+  let surfaceTouchTapTimer = 0;
+  let previousSurfaceTouchTap: PlayerSurfaceTap | null = null;
+  let surfaceTouchStart: { pointerId: number; x: number; y: number } | null = null;
+  let lastSurfaceTouchAt = 0;
   let scrubbing = false;
   let temporaryBoostController: TemporaryBoostController | null = null;
   let shortcutBindings: ShortcutBindings = { ...DEFAULT_SHORTCUT_BINDINGS };
@@ -417,7 +459,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   let captionMenuOpen = false;
   let captionDefaultTimer = 0;
   let captionDefaultsApplied = false;
-  let captionUserOverride = false;
+  let captionDefaultAttempts = 0;
+  let captionUserChoice: CaptionSelection | null = null;
   let captionOperationQueue: Promise<unknown> = Promise.resolve();
   let lastStateEmit = 0;
   let requestedPlayerMode: EmbeddedPlayerMode = "standard";
@@ -427,7 +470,10 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   let observedLivePlayableEnd = 0;
   const lifecycle = new AbortController();
   const signal = lifecycle.signal;
-  const videoId = youtubeVideoId(location.href)!;
+  // The iframe keeps its first URL when the application loads later videos into it, so the
+  // current id comes from the player itself (see `syncVideoIdentity`), never from `location`.
+  let currentVideoId = youtubeVideoId(location.href)!;
+  const pendingContext = new PendingForVideo<{ context: EnhanceContext; authoritative: boolean }>();
   const playerState = () => ({
     paused: video.paused,
     ended: video.ended,
@@ -444,7 +490,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   const emitPlayerEvent = (type: "ready" | "state" | "shortcut" | "captions-toggle-request" | "ended", payload: Record<string, unknown>) => {
     void callApi(ext.runtime, "sendMessage", {
       type: "ytze-player-event",
-      event: { version: 1, videoId, type, timestamp: Date.now(), payload },
+      event: { version: 1, videoId: currentVideoId, type, timestamp: Date.now(), payload },
     }).catch(() => {});
   };
   const emitState = (reason: string, force = false) => {
@@ -463,7 +509,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     void callApi(ext.runtime, "sendMessage", { type: "ytze-apply-preferred-quality" }).catch(() => {});
   };
 
-  const playbackSettings = () => bridgeContext?.video.id === youtubeVideoId(location.href) ? bridgeContext.playback : {
+  const playbackSettings = () => bridgeContext?.video.id === currentVideoId ? bridgeContext.playback : {
     rate: remoteConfig?.player.defaultPlaybackRate ?? 1,
     keyboardSeekSeconds: remoteConfig?.player.keyboardSeekSeconds ?? config.seekSeconds,
     frameStepFps: remoteConfig?.player.frameStepFps ?? config.frameRate,
@@ -474,7 +520,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   };
 
   const applyContext = (context: EnhanceContext, authoritative = true) => {
-    if (context.video.id !== youtubeVideoId(location.href)) return;
+    if (!pendingContext.offer(context.video.id, currentVideoId, { context, authoritative })) return;
+    syncPresentation();
     bridgeContext = context;
     shortcutBindings = context.playback.keyboardShortcuts;
     setContentType(context.video.contentType, authoritative);
@@ -507,6 +554,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     captionMenu.hidden = !open;
     captions.setAttribute("aria-expanded", String(open));
     if (open) showControls();
+    else restartIdleTimer();
   };
   const syncCaptionControls = () => {
     const enabled = captionsAreEnabled();
@@ -522,7 +570,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   };
   const setYouTubeCaptions = (enabled: boolean, language = selectedCaptionLanguage, userInitiated = true) => {
     if (userInitiated) {
-      captionUserOverride = true;
+      captionUserChoice = { enabled, language };
+      captionDefaultsApplied = true;
       captionLanguageUserSelected = true;
       clearTimeout(captionDefaultTimer);
       captionDefaultTimer = 0;
@@ -552,14 +601,17 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     return pending;
   };
   const scheduleCaptionDefaults = (delay: number) => {
-    if (previewEmbed || captionDefaultsApplied || captionUserOverride) return;
+    if (previewEmbed || captionDefaultsApplied || captionDefaultAttempts >= 3) return;
     clearTimeout(captionDefaultTimer);
     captionDefaultTimer = window.setTimeout(() => {
       captionDefaultTimer = 0;
-      if (captionDefaultsApplied || captionUserOverride) return;
-      captionDefaultsApplied = true;
-      const defaults = playbackSettings().captions;
-      void setYouTubeCaptions(defaults.enabledByDefault, defaults.language || selectedCaptionLanguage, false);
+      if (captionDefaultsApplied) return;
+      captionDefaultAttempts++;
+      const target = captionSelectionForVideo(captionUserChoice, playbackSettings().captions, selectedCaptionLanguage);
+      void setYouTubeCaptions(target.enabled, target.language, false).then((applied) => {
+        if (applied) captionDefaultsApplied = true;
+        else scheduleCaptionDefaults(1000);
+      });
     }, delay);
   };
   const renderCaptionLanguageMenu = () => {
@@ -580,20 +632,35 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     }
     syncCaptionControls();
   };
-  const showControls = () => {
-    host.classList.add("visible");
-    document.documentElement.classList.remove("ytze-idle");
+  const controlsHeld = () => controlsHovered || scrubbing || volumeDragging || captionMenuOpen;
+  const setControlsVisible = (visible: boolean) => {
+    host.classList.toggle("visible", visible);
+    document.documentElement.classList.toggle("ytze-idle", !visible);
+  };
+  const onIdleTimer = () => {
+    idleTimer = 0;
+    const holding = controlsHeld();
+    if (holding) lastActivityAt = Date.now();
+    const decision = controlsIdleDecision({ playing: !video.paused, holding, pointerInside, idleMs: Date.now() - lastActivityAt });
+    if (decision.action === "hide") hideControls();
+    else if (decision.action === "wait") idleTimer = window.setTimeout(onIdleTimer, decision.delayMs);
+  };
+  /** Re-arms the idle timer without revealing hidden controls (the end of a hold). */
+  const restartIdleTimer = () => {
+    lastActivityAt = Date.now();
     clearTimeout(idleTimer);
-    if (!video.paused) idleTimer = window.setTimeout(() => {
-      if (captionMenuOpen) return;
-      host.classList.remove("visible");
-      document.documentElement.classList.add("ytze-idle");
-    }, 2600);
+    idleTimer = 0;
+    if (!video.paused && host.classList.contains("visible")) idleTimer = window.setTimeout(onIdleTimer, CONTROLS_IDLE_MS);
+  };
+  const showControls = () => {
+    setControlsVisible(true);
+    restartIdleTimer();
   };
   const hideControls = () => {
     clearTimeout(idleTimer);
-    host.classList.remove("visible");
-    document.documentElement.classList.add("ytze-idle");
+    idleTimer = 0;
+    controlsHovered = false;
+    setControlsVisible(false);
   };
   const nativeLivePlayback = () => video.duration === Infinity
     || document.querySelector(".html5-video-player")?.classList.contains("ytp-live") === true;
@@ -664,17 +731,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     showControls();
   };
   const togglePlay = () => video.paused ? video.play().catch(() => {}) : video.pause();
-  const toggleFullscreen = () => {
-    const safariVideo = video as HTMLVideoElement & {
-      webkitEnterFullscreen?: () => void;
-      webkitExitFullscreen?: () => void;
-      webkitDisplayingFullscreen?: boolean;
-    };
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else if (safariVideo.webkitDisplayingFullscreen) safariVideo.webkitExitFullscreen?.();
-    else if (document.documentElement.requestFullscreen) void document.documentElement.requestFullscreen();
-    else safariVideo.webkitEnterFullscreen?.();
-  };
+  const toggleFullscreen = () => toggleEmbeddedFullscreen(video);
   const togglePictureInPicture = async () => {
     if (document.pictureInPictureElement) {
       if (!document.exitPictureInPicture) return false;
@@ -702,8 +759,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     const channel = document.querySelector<HTMLElement>(".ytp-title-channel")?.textContent?.trim() || "YouTube";
     const metadata = bridgeRequest ? {
       title: bridgeRequest.video.title, channel: bridgeRequest.video.channelTitle, videoId: bridgeRequest.video.id, seconds: bridgeRequest.video.seconds,
-    } : { title, channel, videoId: youtubeVideoId(location.href), seconds: video.currentTime };
-    const contextScreenshot = bridgeContext?.video.id === youtubeVideoId(location.href) ? bridgeContext.screenshot : null;
+    } : { title, channel, videoId: currentVideoId, seconds: video.currentTime };
+    const contextScreenshot = bridgeContext?.video.id === currentVideoId ? bridgeContext.screenshot : null;
     const defaultCaptureSettings = contextScreenshot ?? (remoteConfig ? {
       format: remoteConfig.screenshots.format,
       quality: remoteConfig.screenshots.jpegQuality,
@@ -711,7 +768,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     } : undefined);
     const response = await callApi<any>(ext.runtime, "sendMessage", {
       type: "ytze-capture-frame",
-      videoId: youtubeVideoId(location.href),
+      videoId: currentVideoId,
       rect: fitted,
       viewport: { width: innerWidth, height: innerHeight },
       metadata,
@@ -761,6 +818,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     return { ok: true, state: playerState() };
   };
   const update = () => {
+    syncPresentation();
     refreshPlayerMode();
     if (playerMode === "shorts" && video.videoWidth > 0 && video.videoHeight > 0) {
       const stage = containedMediaRect(video.getBoundingClientRect(), video.videoWidth, video.videoHeight);
@@ -956,14 +1014,132 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   const onSurfaceClick = (event: MouseEvent) => {
     if (playerMode === "preview") return;
     const target = event.target as Element | null;
-    if (!target || target.closest("#ytze-player-controls") || !target.closest(".html5-video-player")) return;
-    event.preventDefault(); event.stopImmediatePropagation(); togglePlay(); showControls();
+    if (!target || target.closest("#ytze-player-controls")) return;
+    if (Date.now() - lastSurfaceTouchAt < 1_000) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    clearTimeout(surfaceClickTimer);
+    if (event.detail < 2) surfaceClickTimer = window.setTimeout(() => {
+      surfaceClickTimer = 0;
+      if (!playbackSettings().transportLocked) togglePlay();
+      showControls();
+    }, PLAYER_SURFACE_DOUBLE_TAP_MS);
   };
   const onSurfaceDoubleClick = (event: MouseEvent) => {
     if (playerMode === "preview") return;
     const target = event.target as Element | null;
     if (!target || target.closest("#ytze-player-controls")) return;
+    if (Date.now() - lastSurfaceTouchAt < 1_000) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
+    clearTimeout(surfaceClickTimer);
+    surfaceClickTimer = 0;
     event.preventDefault(); event.stopImmediatePropagation(); toggleFullscreen();
+  };
+  const clearSurfaceTouchTap = () => {
+    clearTimeout(surfaceTouchTapTimer);
+    surfaceTouchTapTimer = 0;
+  };
+  const onSurfacePointerDown = (event: PointerEvent) => {
+    if (event.pointerType !== "touch" || playerMode === "preview") return;
+    const target = event.target as Element | null;
+    const bounds = video.getBoundingClientRect();
+    if (!target || target.closest("#ytze-player-controls")
+      || event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom) return;
+    lastSurfaceTouchAt = Date.now();
+    surfaceTouchStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  const onSurfacePointerUp = (event: PointerEvent) => {
+    if (event.pointerType !== "touch" || event.pointerId !== surfaceTouchStart?.pointerId) return;
+    const start = surfaceTouchStart;
+    surfaceTouchStart = null;
+    lastSurfaceTouchAt = Date.now();
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 18) return;
+
+    event.preventDefault(); event.stopImmediatePropagation();
+    const bounds = video.getBoundingClientRect();
+    const tap: PlayerSurfaceTap = {
+      side: playerSurfaceTapSide(event.clientX, bounds.left, bounds.width),
+      timestamp: event.timeStamp,
+    };
+    if (isMatchingPlayerSurfaceDoubleTap(previousSurfaceTouchTap, tap)) {
+      clearSurfaceTouchTap();
+      previousSurfaceTouchTap = null;
+      if (!playbackSettings().transportLocked) {
+        const seconds = playbackSettings().keyboardSeekSeconds;
+        seekBy(tap.side === "back" ? -seconds : seconds);
+        say(`${tap.side === "back" ? "−" : "+"}${seconds} s`);
+        update();
+      }
+      showControls();
+      return;
+    }
+
+    clearSurfaceTouchTap();
+    previousSurfaceTouchTap = tap;
+    surfaceTouchTapTimer = window.setTimeout(() => {
+      surfaceTouchTapTimer = 0;
+      previousSurfaceTouchTap = null;
+      if (!playbackSettings().transportLocked) togglePlay();
+      showControls();
+    }, PLAYER_SURFACE_DOUBLE_TAP_MS);
+  };
+  const onSurfacePointerCancel = (event: PointerEvent) => {
+    if (event.pointerId !== surfaceTouchStart?.pointerId) return;
+    surfaceTouchStart = null;
+    clearSurfaceTouchTap();
+    previousSurfaceTouchTap = null;
+  };
+
+  /** Reset everything tied to the previous video once the player reports another one. */
+  const resetForVideo = (nextId: string, mode: unknown) => {
+    currentVideoId = nextId;
+    bridgeContext = null;
+    clearTimeout(captionDefaultTimer);
+    captionDefaultTimer = 0;
+    captionDefaultsApplied = false;
+    captionDefaultAttempts = 0;
+    observedLivePlayableEnd = 0;
+    lastSkippedSegment = "";
+    lastStateEmit = 0;
+    scrubbing = false;
+    temporaryBoostController?.reset();
+    markersElement.replaceChildren();
+    tooltip.classList.remove("show");
+    clearTimeout(toastTimer);
+    toast.classList.remove("show");
+    setCaptionMenuOpen(false);
+    if (!captionLanguageUserSelected) selectedCaptionLanguage = remoteConfig?.player.captions.language || selectedCaptionLanguage;
+    requestedPlayerMode = mode === "live" || mode === "shorts" ? mode : "standard";
+    contentTypeAuthoritative = false;
+    refreshPlayerMode();
+    if (requestedPlayerMode === "shorts") {
+      (shadow.activeElement as HTMLElement | null)?.blur?.();
+      hideControls();
+    }
+    ownedRate.reset(playbackSettings().rate, playerMode === "live");
+    video.playbackRate = ownedRate.value;
+    update();
+    emitPlayerEvent("ready", { state: playerState() });
+    const pending = pendingContext.take(nextId);
+    if (pending) applyContext(pending.context, pending.authoritative);
+    else scheduleCaptionDefaults(800);
+  };
+  const syncVideoIdentity = async () => {
+    const asked = currentVideoId;
+    const response = await callApi<any>(ext.runtime, "sendMessage", { type: "ytze-probe-video-id", videoId: asked }).catch(() => null);
+    if (signal.aborted || asked !== currentVideoId) return;
+    const next = observedVideoIdChange(currentVideoId, response?.videoId);
+    if (next) resetForVideo(next, response?.mode);
+  };
+  const scheduleIdentitySync = () => {
+    if (previewEmbed) return;
+    for (const timer of identityTimers) clearTimeout(timer);
+    identityTimers = [0, 700].map((delay) => window.setTimeout(() => void syncVideoIdentity(), delay));
   };
 
   play.addEventListener("click", togglePlay, { signal });
@@ -971,7 +1147,14 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   liveEdgeElement.addEventListener("click", goLive, { signal });
   progress.addEventListener("pointerdown", (event) => { scrubbing = true; progress.setPointerCapture(event.pointerId); scrubTo(event.clientX); if (playerMode !== "preview") showProgressTooltip(event.clientX); }, { signal });
   progress.addEventListener("pointermove", (event) => { if (playerMode !== "preview") showProgressTooltip(event.clientX); if (scrubbing) scrubTo(event.clientX); }, { signal });
-  progress.addEventListener("pointerup", (event) => { scrubbing = false; progress.releasePointerCapture(event.pointerId); }, { signal });
+  progress.addEventListener("pointerup", (event) => { scrubbing = false; progress.releasePointerCapture(event.pointerId); restartIdleTimer(); }, { signal });
+  const endScrub = () => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    restartIdleTimer();
+  };
+  progress.addEventListener("pointercancel", endScrub, { signal });
+  progress.addEventListener("lostpointercapture", endScrub, { signal });
   progress.addEventListener("pointerleave", () => { if (!scrubbing) tooltip.classList.remove("show"); }, { signal });
   const togglePreviewMuted = () => {
     if (video.muted) {
@@ -1001,7 +1184,18 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     video.muted = !video.muted;
     update();
   }, { signal });
-  volume.addEventListener("input", () => { video.volume = Number(volume.value); video.muted = false; update(); }, { signal });
+  volume.addEventListener("input", () => { video.volume = Number(volume.value); video.muted = false; update(); showControls(); }, { signal });
+  volume.addEventListener("pointerdown", () => { volumeDragging = true; showControls(); }, { signal });
+  const endVolumeDrag = () => {
+    if (!volumeDragging) return;
+    volumeDragging = false;
+    restartIdleTimer();
+  };
+  document.addEventListener("pointerup", endVolumeDrag, { capture: true, signal });
+  document.addEventListener("pointercancel", endVolumeDrag, { capture: true, signal });
+  controlsElement.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") { controlsHovered = true; showControls(); } }, { signal });
+  controlsElement.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") { controlsHovered = false; restartIdleTimer(); } }, { signal });
+  controlsElement.addEventListener("pointerdown", showControls, { signal });
   captions.addEventListener("click", () => setCaptionMenuOpen(!captionMenuOpen), { signal });
   captionSwitch.addEventListener("click", () => void setYouTubeCaptions(!captionsAreEnabled()), { signal });
   q(".pip").addEventListener("click", () => void togglePictureInPicture().then((applied) => {
@@ -1012,10 +1206,32 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   document.addEventListener("keyup", onKeyUp, { capture: true, signal });
   document.addEventListener("click", onSurfaceClick, { capture: true, signal });
   document.addEventListener("dblclick", onSurfaceDoubleClick, { capture: true, signal });
+  document.addEventListener("pointerdown", onSurfacePointerDown, { capture: true, signal });
+  document.addEventListener("pointerup", onSurfacePointerUp, { capture: true, signal });
+  document.addEventListener("pointercancel", onSurfacePointerCancel, { capture: true, signal });
   document.addEventListener("pointerdown", (event) => {
     if (captionMenuOpen && !event.composedPath().includes(captionMenuWrap)) setCaptionMenuOpen(false);
   }, { capture: true, signal });
-  document.addEventListener("mousemove", showControls, { passive: true, signal });
+  const onPointerMove = (event: PointerEvent) => {
+    if (event.pointerType === "touch") return;
+    pointerInside = true;
+    controlsHovered = event.composedPath().includes(controlsElement);
+    const sample = { x: event.screenX, y: event.screenY };
+    const moved = pointerMoved(lastPointer, sample, typeof event.movementX === "number" ? { x: event.movementX, y: event.movementY } : undefined);
+    lastPointer = sample;
+    if (moved) showControls();
+  };
+  const onPointerLeave = (event: PointerEvent) => {
+    if (event.pointerType === "touch") return;
+    pointerInside = false;
+    if (controlsIdleDecision({ playing: !video.paused, holding: controlsHeld(), pointerInside, idleMs: 0 }).action === "hide") hideControls();
+  };
+  document.addEventListener("pointermove", onPointerMove, { passive: true, signal });
+  document.documentElement.addEventListener("pointerleave", onPointerLeave, { signal });
+  for (const type of ["loadstart", "emptied"] as const) video.addEventListener(type, scheduleIdentitySync, { signal });
+  video.addEventListener("durationchange", () => { if (playerMode !== "live") scheduleIdentitySync(); }, { signal });
+  const titleObserver = new MutationObserver(scheduleIdentitySync);
+  if (!previewEmbed) titleObserver.observe(document.head ?? document.documentElement, { childList: true, subtree: true, characterData: true });
   video.addEventListener("play", () => { if (playerMode !== "shorts" && playerMode !== "preview") showControls(); applyPreferredQuality(); emitState("play", true); }, { signal });
   video.addEventListener("pause", () => {
     if (playerMode === "preview") void video.play().catch(() => {});
@@ -1042,6 +1258,8 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   document.addEventListener("fullscreenchange", () => { update(); emitState("fullscreenchange", true); }, { signal });
   const interval = window.setInterval(update, 250);
   qualityInterval = window.setInterval(applyPreferredQuality, 5_000);
+  const identityInterval = window.setInterval(() => { if (!previewEmbed) void syncVideoIdentity(); }, 5_000);
+  scheduleIdentitySync();
   refreshPlayerMode();
   ownedRate.reset(playbackSettings().rate, nativeLivePlayback());
   video.playbackRate = ownedRate.value;
@@ -1055,6 +1273,7 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
   update();
   emitPlayerEvent("ready", { state: playerState() });
   return {
+    videoId: () => currentVideoId,
     capture: requestCapture,
     applyContext,
     command: executeCommand,
@@ -1072,15 +1291,21 @@ function enhanceYouTubePlayer(video: HTMLVideoElement) {
     setContentType,
     setHidden: (hidden: boolean) => host.classList.toggle("capture-hidden", hidden),
     destroy: () => {
+      stopTooltips();
+      clearTimeout(surfaceClickTimer);
       clearInterval(interval);
       clearInterval(qualityInterval);
+      clearInterval(identityInterval);
+      for (const timer of identityTimers) clearTimeout(timer);
+      titleObserver.disconnect();
       clearTimeout(toastTimer);
       clearTimeout(idleTimer);
+      clearSurfaceTouchTap();
       temporaryBoostController?.reset();
       temporaryBoostController = null;
       clearTimeout(captionDefaultTimer);
       document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("mousemove", showControls);
+      document.documentElement.removeEventListener("pointerleave", onPointerLeave);
       removeLandscapeFullscreen();
       lifecycle.abort();
       document.documentElement.classList.remove("ytze-active", "ytze-replace-controls", "ytze-idle");
@@ -1137,9 +1362,13 @@ function installLandscapeFullscreen(video: HTMLVideoElement) {
 
 addApiListener(ext?.runtime?.onMessage, (message: any, _sender: any, sendResponse: (value: any) => void) => {
   const respond = (value: any) => { try { sendResponse(value); } catch {} };
+  if (message?.type === "ytze-content-ready" && window.top === window) {
+    respond({ ok: true });
+    return;
+  }
   if (message?.type === "ytze-execute-player-command" && playerController) {
     const command = validatePlayerCommand(message.command);
-    if (!command || command.videoId !== youtubeVideoId(location.href)) { respond({ ok: false, error: "Invalid player command" }); return; }
+    if (!command || command.videoId !== playerController.videoId()) { respond({ ok: false, error: "Invalid player command" }); return; }
     void playerController.command(command).then(respond, (error) => respond({ ok: false, error: error.message }));
     return true;
   }
@@ -1153,7 +1382,7 @@ addApiListener(ext?.runtime?.onMessage, (message: any, _sender: any, sendRespons
   }
   if (message?.type === "ytze-apply-context" && playerController) {
     const context = validateEnhanceContext(message.context);
-    if (context && context.video.id === youtubeVideoId(location.href)) playerController.applyContext(context, message.contentTypeAuthoritative === true);
+    if (context) playerController.applyContext(context, message.contentTypeAuthoritative === true);
     respond({ ok: Boolean(context) });
   }
   if (message?.type === "ytze-apply-player-mode" && playerController) {
@@ -1168,8 +1397,8 @@ addApiListener(ext?.runtime?.onMessage, (message: any, _sender: any, sendRespons
   if (message?.type === "ytze-capture-visibility" && playerController) { playerController.setHidden(Boolean(message.hidden)); respond({ ok: true }); }
   if (message?.type === "ytze-resolve-frame" && window.top === window) {
     const frames = [...document.querySelectorAll<HTMLIFrameElement>("iframe")];
-    const frame = frames.find((item) => youtubeVideoId(item.src) === message.videoId && visible(item))
-      ?? frames.find((item) => youtubeVideoId(item.src) === message.videoId);
+    const frame = frames.find((item) => embeddedIframeVideoIds(item).current === message.videoId && visible(item))
+      ?? frames.find((item) => embeddedIframeVideoIds(item).current === message.videoId);
     if (!frame) { respond({ rect: null }); return; }
     const outer = frame.getBoundingClientRect();
     const inner = message.innerRect;
@@ -1188,7 +1417,10 @@ addApiListener(ext?.runtime?.onMessage, (message: any, _sender: any, sendRespons
     return true;
   }
   if (message?.type === "ytze-exit-fullscreen" && window.top === window) {
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    // From bridge revision 2 YT Zero decides about fullscreen itself (it keeps it across an
+    // advance in the reused iframe); older versions rely on this exit so their up-next
+    // overlay is not hidden behind a fullscreen iframe.
+    if (pageBridgeRevision() < BRIDGE_REVISION_EMBED_FRAME_REUSE && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     respond({ ok: true });
   }
   if (message?.type === "ytze-dispatch-page-shortcut" && window.top === window && ["shorts-prev", "shorts-next"].includes(message.key)) {
@@ -1247,7 +1479,7 @@ const CONTROL_STYLES = `
   :host { position: fixed; z-index: 2147483647; inset: 0; pointer-events: none; font: 400 14px "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #fff; }
   :host(.capture-hidden) { opacity: 0 !important; }
   .controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 12px 8px; background: linear-gradient(to top, rgba(0,0,0,.85), rgba(0,0,0,.4) 60%, transparent); opacity: 0; transition: opacity .2s ease; pointer-events: none; }
-  :host(.visible) .controls, .controls:focus-within { opacity: 1; pointer-events: auto; }
+  :host(.visible) .controls, .controls:has(:focus-visible) { opacity: 1; pointer-events: auto; }
   .buttons { display: flex; align-items: center; gap: 4px; margin-top: 2px; }
   button { display: inline-flex; align-items: center; justify-content: center; color: inherit; background: transparent; border: 0; border-radius: 6px; width: 38px; height: 34px; padding: 0; font: inherit; cursor: pointer; opacity: .92; }
   button:hover { opacity: 1; background: rgba(255,255,255,.14); }
